@@ -84,7 +84,7 @@ def main():
         return
     os.setsid()
     os.chdir(env.get('HOME', '/'))
-    log = open(D + 't/native-desktop%s.log' % SHOW.replace(':', '-'), 'w')
+    log = open(os.environ.get('ND_LOG', D + 't') + '/native-desktop%s.log' % SHOW.replace(':', '-'), 'w')
     os.dup2(os.open('/dev/null', os.O_RDONLY), 0)
     start = lambda *a: subprocess.Popen([LIVE + 'run', *a], env=env, stdout=log, stderr=log, start_new_session=True)
     for p in loop:
