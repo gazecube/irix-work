@@ -254,6 +254,9 @@ class Image:
         self.typed = {}                       # data address -> size of the scalar field that starts there
         self.covered = set()                  # 8-byte-aligned chunks that lie inside typed data
 
+    def syms_wanted(self):
+        return {s['name'] for s in self.elf.dynsyms if not s['shndx']}
+
     def mark_table(self, fields):
         """Name of the field-width table for lm_mark (emitted once per distinct layout)."""
         key = tuple(tuple(f) for f in fields)
@@ -650,7 +653,7 @@ class Lifter:
         ctype, width = self.ST[op]
         if i.rt == 28 and i.rs == 29:
             return None                        # saving $gp: it is a constant here
-        if i.rs == 29 and width < 8 and 0 <= i.imm < 64 and i.imm // 8 in self.outargs and i.imm % 8 + width == 8:
+        if i.rs == 29 and width < 8 and 0 <= i.imm < 8 * VA_SLOTS and i.imm // 8 in self.outargs and i.imm % 8 + width == 8:
             v = self.R(i.rt)
             return '*(uint64_t *)(frame + %d) = %s; SH(frame + %d) = ST_Q;' % (
                 i.imm - i.imm % 8, S32(v) if width == 4 else '(uint64_t)(%s)%s' % (ctype, v), i.imm - i.imm % 8)
@@ -1424,6 +1427,10 @@ def main():
         img.protos.update(json.loads(Path(args[args.index('--protos') + 1]).read_text()))
     if 'inet_ntoa' in img.protos:             # takes a structure by value: the high half of the register
         img.protos['inet_ntoa'] = {'ret': 'p', 'args': ['q8']}
+    if PW == 4 and 'dbm_open' in img.syms_wanted():   # ndbm's datum, two words in one register, both ways
+        img.protos.update({'dbm_open': {'ret': 'p', 'args': ['p', 'i4', 'i4']}, 'dbm_close': {'ret': 'v', 'args': ['p']}, 'dbm_fetch': {'ret': 'q8', 'args': ['p', 'q8']},
+                           'dbm_store': {'ret': 'i4', 'args': ['p', 'q8', 'q8', 'i4']}, 'dbm_delete': {'ret': 'i4', 'args': ['p', 'q8']},
+                           'dbm_firstkey': {'ret': 'q8', 'args': ['p']}, 'dbm_nextkey': {'ret': 'q8', 'args': ['p']}})
     for i, a in enumerate(args):
         if a == '--lifted':                   # --lifted LIB.so: an IRIX library that is lifted too; its functions are
             for x in Elf(args[i + 1]).dynsyms:    # called like any lifted function, not like native ones

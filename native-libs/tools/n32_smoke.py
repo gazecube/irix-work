@@ -45,7 +45,7 @@ HEADERS = ('stdio.h stdlib.h string.h strings.h unistd.h fcntl.h errno.h signal.
 CF = '-m32 -msse2 -mfpmath=sse -malign-double -std=gnu11 -O1 -fPIC -fno-strict-aliasing -fwrapv -w'.split()
 NATIVE = {'libX11.so.1': ['-lX11'], 'libXext.so': ['-lXext'], 'libGL.so': [],
           'libm.so': ['-lm'], 'libc.so.1': [], 'libgen.so': [], 'libdl.so': ['-ldl'], 'libpthread.so': ['-lpthread']}
-PREBUILT = {'libXt.so', 'libXm.so.1', 'libC.so.2', 'libCsup.so', 'libGL.so', 'libgl.so'}
+PREBUILT = {'libaudio.so', 'libaudio.so.1', 'libXt.so', 'libXm.so.1', 'libC.so.2', 'libCsup.so', 'libGL.so', 'libgl.so'}
 LIBC_NAMES = set('connect bind accept socket send recv access chmod close execl execv execvp fcntl fdopen fopen fork mkdir pipe rmdir stat vfork waitpid read write '
                  'open free malloc realloc calloc getpid kill dup dup2 unlink sleep wait lseek ioctl select'.split())
 
@@ -134,7 +134,8 @@ def lift_compile(src, d, name, deps, log, rec):
            '--wrapped', BASE / 'shimdefs.txt']
     for x in deps:
         if x not in ('libGL.so', 'libgl.so') and built(x) and find_lib(x):
-            cmd += ['--lifted', find_lib(x)]
+            if not x.startswith('libaudio.so'):              # ours is native (nativemem/audio)
+                cmd += ['--lifted', find_lib(x)]
     r = run(cmd, log)
     m = re.search(r'functions=(\d+) lifted=(\d+)', r.stdout)
     if not m:

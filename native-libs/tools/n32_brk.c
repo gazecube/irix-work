@@ -14,10 +14,12 @@ static int stopreq; static void al(int s) { stopreq = 1; }
 int main(int c, char **v)
 {
     int p, i, n = 0, st, launch = v[1][0] == '/'; char f[64], l[300]; unsigned long long base = 0; FILE *h; struct user_regs_struct r; struct sigaction sa = {0};
-    if (launch) { char *w[4] = { v[1], "-name", "winterm", 0 }; if (!(p = fork())) { ptrace(PTRACE_TRACEME, 0, 0, 0); execv(v[1], w); _exit(1); } waitpid(p, &st, 0); }
+    if (launch) { char *w[4] = { v[1], "-name", "winterm", 0 }; if (getenv("BRK_NOARGS")) w[1] = 0; if (!(p = fork())) { ptrace(PTRACE_TRACEME, 0, 0, 0); execv(v[1], w); _exit(1); } waitpid(p, &st, 0); }
     else p = atoi(v[1]);
     snprintf(f, 64, "/proc/%d/maps", p); h = fopen(f, "r"); fgets(l, 300, h); sscanf(l, "%llx", &base);
     if (!launch) { if (ptrace(PTRACE_ATTACH, p, 0, 0)) { perror("attach"); return 1; } waitpid(p, &st, 0); }
+    if (launch) for (i = 2; i < c; i++) { char *q = strchr(v[i], ':');           /* libraries at fixed addresses: wait until they are there */
+        if (q[1] == '=') while (errno = 0, ptrace(PTRACE_PEEKTEXT, p, (long)strtoul(q + 2, 0, 16), 0), errno) { ptrace(PTRACE_SYSCALL, p, 0, 0); waitpid(p, &st, 0); if (!WIFSTOPPED(st)) return 1; } }
     for (i = 2; i < c; i++, n++) { char *q = strchr(v[i], ':'); snprintf(b[n].n, 60, "%.*s", (int)(q - v[i]), v[i]); b[n].a = q[1] == '=' ? strtoul(q + 2, 0, 16) : base + strtoul(q + 1, 0, 16);
         b[n].o = ptrace(PTRACE_PEEKTEXT, p, (long)b[n].a, 0); ptrace(PTRACE_POKETEXT, p, (long)b[n].a, (b[n].o & ~0xffl) | 0xcc); }
     sa.sa_handler = al; sigaction(SIGALRM, &sa, 0); alarm(4);
