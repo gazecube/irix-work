@@ -1,7 +1,7 @@
 #!/bin/sh
-# relib.sh : relift the base libraries and every library the desktop uses, then the desktop programs.  Log: smoke/relib.log
+# relib.sh : relift the base libraries and every library the desktop uses, then the desktop programs (relib.sh link: only what a change of the libc layer needs).  Log: smoke/relib.log
 cd /home/nekron/opt/claude-work/n32 || exit 1
-./build32.sh lift || exit 1
+if [ "$1" = link ]; then ./build32.sh || exit 1; else ./build32.sh lift || exit 1; fi
 python3 - <<'PY'
 import sys,re,os
 sys.path.insert(0,'/home/nekron/opt/claude-work/n32')
@@ -13,5 +13,5 @@ for n in s.closure(names):
         if f.exists() and not f.is_symlink(): f.unlink()
 PY
 python3 -u smoke32.py libs libimdApp.so libsaAdminUI.so libMediaViewer.so libwebfetch.so.1 libimdFtrGallery.so libSgm.so.1 libvk.so.1 libXpm.so.1 libXmu.so
-./one.sh usr_sbin_desktop usr_sbin_fm usr_sbin_iconcatalog usr_sbin_windows usr_sbin_background usr_bin_X11_4Dwm usr_bin_X11_toolchest
+./one.sh usr_sbin_desktop usr_sbin_fm usr_sbin_iconcatalog usr_sbin_windows usr_sbin_background usr_bin_X11_4Dwm usr_bin_X11_toolchest usr_sbin_xwsh usr_bin_X11_xconfirm
 echo ALL DONE

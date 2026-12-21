@@ -46,7 +46,7 @@ CF = '-m32 -msse2 -mfpmath=sse -malign-double -std=gnu11 -O1 -fPIC -fno-strict-a
 NATIVE = {'libX11.so.1': ['-lX11'], 'libXext.so': ['-lXext'], 'libGL.so': [],
           'libm.so': ['-lm'], 'libc.so.1': [], 'libgen.so': [], 'libdl.so': ['-ldl'], 'libpthread.so': ['-lpthread']}
 PREBUILT = {'libXt.so', 'libXm.so.1', 'libC.so.2', 'libCsup.so', 'libGL.so', 'libgl.so'}
-LIBC_NAMES = set('access chmod close execl execv execvp fcntl fdopen fopen fork mkdir pipe rmdir stat vfork waitpid read write '
+LIBC_NAMES = set('connect bind accept socket send recv access chmod close execl execv execvp fcntl fdopen fopen fork mkdir pipe rmdir stat vfork waitpid read write '
                  'open free malloc realloc calloc getpid kill dup dup2 unlink sleep wait lseek ioctl select'.split())
 
 
@@ -119,6 +119,12 @@ def is_n32(p, etype):
 
 def lift_compile(src, d, name, deps, log, rec):
     """Prototypes, lift, compile, partial link, libc renames.  Returns the object to link, or None."""
+    # the object of an earlier run is good while the lifter has not changed (all.meta: its counts); only the renames
+    # and the link are done again then
+    tools = max((TOOLS / t).stat().st_mtime for t in ('lift_n64.py', 'lift64_mem.h', 'n64_protos.py', 'elf_n32.py'))
+    if (d / 'all.o').exists() and (d / 'all.meta').exists() and (d / 'all.meta').stat().st_mtime > tools:
+        rec['funcs'], rec['lifted'] = json.loads((d / 'all.meta').read_text())
+        return rename(d, log)
     hl = [x for h in HEADERS for x in ('-h', h)]
     run(['python3', TOOLS / 'n64_protos.py', src, d / 'protos.json', '--m32'] + hl, log)
     if not (d / 'protos.json').exists():
@@ -142,6 +148,17 @@ def lift_compile(src, d, name, deps, log, rec):
         rec['status'] = 'assemble failed'
         return None
     run(['ld', '-m', 'elf_i386', '-r', d / 'code.o', d / 'data.o', '-o', d / 'all.o'], log)
+    (d / 'all.meta').write_text(json.dumps([rec['funcs'], rec['lifted']]))
+    for f in ('code.c', 'code.o', 'data.s', 'data.o'):               # keep the disk
+        try:
+            (d / f).unlink()
+        except OSError:
+            pass
+    return rename(d, log)
+
+
+def rename(d, log):
+    """Point the object's libc calls at the layer's functions."""
     und = set(run(['nm', '-u', d / 'all.o'], log).stdout.split()) - {'U', 'w'}
     shim = set((BASE / 'shimdefs.txt').read_text().split())
     pairs = ['%s irix_%s' % (u, u) for u in sorted(und & shim)]
@@ -149,11 +166,6 @@ def lift_compile(src, d, name, deps, log, rec):
               if re.fullmatch(r'_[a-z]\w+', u) and (u[1:] in shim or u[1:] in LIBC_NAMES)]
     (d / 'libc.map').write_text(''.join(x + '\n' for x in pairs))
     run(['objcopy', '--redefine-syms=%s' % (d / 'libc.map'), d / 'all.o', d / 'all_renamed.o'], log)
-    for f in ('code.c', 'code.o', 'data.s', 'data.o', 'all.o'):       # keep the disk
-        try:
-            (d / f).unlink()
-        except OSError:
-            pass
     return d / 'all_renamed.o'
 
 
