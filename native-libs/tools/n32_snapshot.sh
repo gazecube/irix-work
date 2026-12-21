@@ -7,7 +7,8 @@ mkdir -p live.new/bin live.new/lib
 for p in usr_sbin_xwsh:xwsh usr_sbin_fm:fm usr_bin_X11_4Dwm:4Dwm usr_bin_X11_toolchest:toolchest usr_bin_X11_xconfirm:xconfirm usr_sbin_desktop:desktop usr_sbin_background:background usr_sbin_windows:windows usr_sbin_iconcatalog:iconcatalog usr_sbin_ov:ov usr_bin_X11_tellwm:tellwm usr_sbin_soundscheme:soundscheme usr_sysadm_bin_sysmgr:sysmgr; do
 	cp "smoke/bin/${p%%:*}" "live.new/bin/${p##*:}" || exit 1
 done
-for f in $(for b in live.new/bin/*; do ldd "$b" 2>/dev/null; done | awk '/claude-work/{print $3}' | sort -u); do cp -L "$f" live.new/lib/ || exit 1; done
+for f in $(for b in live.new/bin/* smoke/out/libifl[A-Z]*.so; do ldd "$b" 2>/dev/null; done | awk '/claude-work/{print $3}' | sort -u); do cp -L "$f" live.new/lib/ || exit 1; done
+for p in GIF JFIF PNG SGI TIFF XBM XPM BMP PPM; do cp -L "smoke/out/libifl$p.so" live.new/lib/ 2>/dev/null; done      # opened by name, not linked
 cp netguard32.so live.new/lib/
 # the library path inside the files: the copy's own directory
 python3 - <<'PY'
