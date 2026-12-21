@@ -1374,6 +1374,8 @@ def main():
         ADDR = '(uint64_t)(int64_t)(int32_t)(uintptr_t)%s'
     if '--protos' in args:
         img.protos.update(json.loads(Path(args[args.index('--protos') + 1]).read_text()))
+    if 'inet_ntoa' in img.protos:             # takes a structure by value: the high half of the register
+        img.protos['inet_ntoa'] = {'ret': 'p', 'args': ['q8']}
     for i, a in enumerate(args):
         if a == '--lifted':                   # --lifted LIB.so: an IRIX library that is lifted too; its functions are
             for x in Elf(args[i + 1]).dynsyms:    # called like any lifted function, not like native ones

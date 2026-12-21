@@ -1240,3 +1240,4 @@ int irix_sigignore(int i) { return sig_set(i, (void (*)(int))1L, 1) == (void (*)
 int irix_killpg(int pg, int i) { return killpg(pg, sig_host(i)); }
 
 #include "irixlibc_term.inc"
+#include "irixlibc_sys.inc"
