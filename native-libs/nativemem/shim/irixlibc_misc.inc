@@ -168,3 +168,8 @@ static int fp_class(double d, uint64_t quiet, uint64_t bits)
 }
 int fp_class_d(double d) { uint64_t b; memcpy(&b, &d, 8); return fp_class(d, 1ull << 51, b); }
 int fp_class_f(float f) { uint32_t b; memcpy(&b, &f, 4); return fpclassify(f) == FP_SUBNORMAL ? 6 + (signbit(f) != 0) : fp_class(f, 1u << 22, b); }
+
+/* where a file is read next, as a call of its own (the GIF, SGI and TIFF readers of libifl use it) */
+long tell(int fd) { return irix_lseek(fd, 0, SEEK_CUR); }
+/* the parts of an Origin; the kernel says no on every other machine */
+int get_module_info(int index, void *info, size_t size) { return (int)syssgi(192 /* SGI_MODULE_INFO */, index, (long)info, size, 0, 0); }

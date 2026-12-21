@@ -13,7 +13,7 @@ cp netguard32.so live.new/lib/
 # the library path inside the files: the copy's own directory
 python3 - <<'PY'
 import glob
-old = [b'/home/nekron/opt/claude-work/n32/smoke/out:/home/nekron/opt/claude-work/n32/out\0', b'$ORIGIN\0']
+old = [b'/home/nekron/opt/claude-work/n32/smoke/out:/home/nekron/opt/claude-work/n32/out\0', b'$ORIGIN']
 new = b'/home/nekron/opt/claude-work/n32/live/lib\0'
 for f in glob.glob('/home/nekron/opt/claude-work/n32/live.new/*/*'):
     b = open(f, 'rb').read()

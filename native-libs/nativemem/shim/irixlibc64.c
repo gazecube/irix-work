@@ -1157,7 +1157,22 @@ NOT_HERE(__q_add) NOT_HERE(__q_sub) NOT_HERE(__q_mul) NOT_HERE(__q_div) NOT_HERE
 NOT_HERE(__q_gt) NOT_HERE(__q_le) NOT_HERE(__q_lt) NOT_HERE(atold) NOT_HERE(__dcis)
 
 /* sgidladd: dlopen that adds the object's symbols to the global scope; sginap: sleep for a number of clock ticks */
-void *sgidladd(const char *path, int mode) { return dlopen(path, mode | RTLD_GLOBAL); }
+/* dlopen as rld does it: the name as it is, then with the version behind it (libfile.so is libfile.so.1 on disk), and
+ * then both among our own libraries, for a fixed path such as /usr/lib32/internal that holds no native file */
+void *irix_dlopen(const char *name, int mode)
+{
+    int m = (mode & 2 ? RTLD_NOW : RTLD_LAZY) | (mode & 4 ? RTLD_GLOBAL : 0);      /* IRIX: LAZY 1, NOW 2, GLOBAL 4 */
+    const char *base = name ? strrchr(name, '/') : 0;
+    char b[1024];
+    void *h = dlopen(name, m);
+    if (h || !name) return h;
+    snprintf(b, sizeof b, "%s.1", name);
+    if ((h = dlopen(b, m)) || !base) return h;
+    if ((h = dlopen(base + 1, m))) return h;
+    snprintf(b, sizeof b, "%s.1", base + 1);
+    return dlopen(b, m);
+}
+void *sgidladd(const char *path, int mode) { return irix_dlopen(path, mode | 4); }
 long sginap(long ticks) { if (ticks > 0) usleep((useconds_t)ticks * 10000); else sched_yield(); return 0; }
 
 /* what the start-up code of a program asks for: floating-point trap setup from the environment (none here), and
@@ -1389,7 +1404,7 @@ char *pathfind(const char *path, const char *name, const char *mode)
         p = e + 1;
     }
 }
-void *sgidlopen_version(const char *name, int mode, const char *version, int flags) { (void)version; (void)flags; return dlopen(name, mode); }
+void *sgidlopen_version(const char *name, int mode, const char *version, int flags) { (void)version; (void)flags; return irix_dlopen(name, mode); }
 int attr_get(const char *path, const char *name, char *value, int *len, int flags) { (void)path; (void)name; (void)value; (void)len; (void)flags; errno = ENODATA; return -1; }
 char *_getpty(int *fd, int oflag, int mode, int nofork)
 {
