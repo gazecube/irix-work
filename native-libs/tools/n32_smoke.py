@@ -32,6 +32,7 @@ N32 = Path('/home/nekron/opt/claude-work/n32')
 WORK = Path('/home/nekron/opt/claude-work/n32/smoke')
 OUT = Path('/home/nekron/opt/claude-work/n32/smoke/out')      # lifted libraries
 BIN = Path('/home/nekron/opt/claude-work/n32/smoke/bin')      # lifted programs
+REBASE = '/home/nekron/Projects/irix-work/native-libs/tools/n32_rebase.py'
 BASE = Path('/home/nekron/opt/claude-work/n32/out')           # libc layer and the libraries of build32.sh
 LIBDIRS = ['usr/lib32', 'lib32', 'usr/lib32/mips3', 'usr/lib32/internal']
 sys.path.insert(0, str(TOOLS))
@@ -164,6 +165,32 @@ def link_flags(deps):
     return fl + ['-l:libc.so.1', '-lX11', '-lm', '-Wl,-z,notext', '-Wl,-z,noexecstack']
 
 
+def low(libs):
+    """Fixed addresses below 2 GB for the libraries (n32_rebase.py)."""
+    libs = [str(x) for x in libs if Path(x).exists()]
+    if libs:
+        subprocess.run(['python3', REBASE, str(N32 / 'so_locations')] + libs, check=True)
+
+
+# IRIX's stack ends just below 2 GB; code takes the sign of an address for a flag (Xt resource tables on the stack).
+# main runs on a stack in that place.
+LOWSTACK = r'''
+#include <stddef.h>
+extern void *mmap(void *, size_t, int, int, int, long);
+extern int __real_main(int, char **, char **);
+int __wrap_main(int argc, char **argv, char **envp)
+{
+    char *top = (char *)0x7fff8000, *lo = top - (8 << 20);
+    int r;
+    if (mmap(lo, 8 << 20, 3, 0x2 | 0x20 | 0x4000 | 0x20000 | 0x100000, -1, 0) != lo)
+        return __real_main(argc, argv, envp);
+    __asm__ volatile ("movl %%esp, %%ebx\n\tmovl %1, %%esp\n\tsubl $4, %%esp\n\tpushl %4\n\tpushl %3\n\tpushl %2\n\tcall *%5\n\tmovl %%ebx, %%esp"
+        : "=a"(r) : "c"(top - 64), "S"(argc), "D"(argv), "d"(envp), "a"(__real_main) : "ebx", "memory", "cc");
+    return r;
+}
+'''
+
+
 def one_lib(name, src, deps):
     d = WORK / 'lib' / re.sub(r'\W', '_', name)
     d.mkdir(parents=True, exist_ok=True)
@@ -181,6 +208,7 @@ def one_lib(name, src, deps):
                 else:
                     rec['status'] = 'ok'
                 obj.unlink()
+                low([OUT / name])
         except Exception as ex:                       # noqa: BLE001
             rec['status'] = 'error: %s' % str(ex)[:100]
     (d / 'tried').write_text(rec['status'] + '\n')
@@ -303,11 +331,11 @@ def one_prog_run(path):
             body = ['__Argc = argc;'] if '__Argc' in syms else []
             body += ['__Argv = argv;'] if '__Argv' in syms else []
             body += ['lw___istart();'] if '__istart' in syms else []
-            (d / 'start.c').write_text('extern int __Argc; extern char **__Argv; extern unsigned long long lw___istart(void);\n'
+            (d / 'start.c').write_text(LOWSTACK + 'extern int __Argc; extern char **__Argv; extern unsigned long long lw___istart(void);\n'
                                        'static void __attribute__((constructor(65000))) irix_start(int argc, char **argv, char **envp) { %s }\n' % ' '.join(body))
             run(['gcc', '-m32', '-fPIC', '-w', '-c', d / 'start.c', '-o', d / 'start.o'], log)
             exe = BIN / name
-            r = run(['gcc', '-m32', '-o', exe, obj, d / 'start.o'] + link_flags(e.needed) + ['-Wl,-rpath,' + str(OUT), '-Wl,-rpath,' + str(BASE)], log)
+            r = run(['gcc', '-m32', '-Wl,--wrap=main', '-o', exe, obj, d / 'start.o'] + link_flags(e.needed) + ['-Wl,-rpath,' + str(OUT), '-Wl,-rpath,' + str(BASE)], log)
             obj.unlink()
             if r.returncode:
                 rec['missing'] = sorted(set(re.findall(r"undefined reference to `([^']+)'", r.stderr)))
