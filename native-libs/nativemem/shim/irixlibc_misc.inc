@@ -1,0 +1,170 @@
+/* Smaller parts of IRIX's libc (included by irixlibc64.c): ndbm, lfmt and vpfmt, odds and ends of the desktop libraries. */
+#include <sys/file.h>
+
+/* ---- ndbm: a datum is { char *dptr; int dsize }, which N32 passes and returns in one register (lift_n64.py: 'q8').
+ * The records are kept in memory and written to NAME.pag at the close, in a layout of our own: the only user is the
+ * web browser's cache, which makes its files itself.  A file in IRIX's layout is not read. */
+struct dbm_rec { struct dbm_rec *next; int klen, vlen; char *k, *v; };
+struct dbm_file { struct dbm_rec *rec, *walk; int dirty, wr, mode, fd; char *path; };
+#define DBM_MAGIC "irixdbm1"
+static uint64_t datum(const char *p, int n) { return (uint64_t)(uint32_t)(uintptr_t)p << 32 | (uint32_t)n; }
+static char *datum_copy(uint64_t d, int *n)
+{
+    int k;
+    char *r;
+    *n = (int)(uint32_t)d;
+    if (*n < 0) *n = 0;
+    r = malloc((size_t)*n + 1);
+    for (k = 0; k < *n; k++) r[k] = (char)LD1((uintptr_t)(uint32_t)(d >> 32) + (uintptr_t)k);
+    return r;
+}
+static struct dbm_rec **dbm_at(struct dbm_file *f, const char *k, int n)
+{
+    struct dbm_rec **r = &f->rec;
+    while (*r && ((*r)->klen != n || memcmp((*r)->k, k, (size_t)n))) r = &(*r)->next;
+    return r;
+}
+struct dbm_file *dbm_open(const char *name, int flags, int mode)
+{
+    struct dbm_file *f = calloc(1, sizeof *f);
+    int n[2], fl = o_host(flags);
+    char m[8];
+    if (asprintf(&f->path, "%s.pag", name) < 0) return 0;
+    f->wr = (fl & 3) != O_RDONLY;
+    if ((fl & 3) == O_WRONLY) fl = (fl & ~3) | O_RDWR;
+    f->fd = open(f->path, fl | O_CLOEXEC, mode);
+    if (f->fd < 0) { SETERR(); free(f->path); free(f); return 0; }
+    if (read(f->fd, m, 8) == 8 && !memcmp(m, DBM_MAGIC, 8))
+        while (read(f->fd, n, 8) == 8 && n[0] >= 0 && n[1] >= 0 && n[0] < 1 << 20 && n[1] < 1 << 20) {
+            struct dbm_rec *r = calloc(1, sizeof *r);
+            r->klen = n[0]; r->vlen = n[1];
+            r->k = malloc((size_t)n[0] + 1); r->v = malloc((size_t)n[1] + 1);
+            if (read(f->fd, r->k, (size_t)n[0]) != n[0] || read(f->fd, r->v, (size_t)n[1]) != n[1]) { free(r->k); free(r->v); free(r); break; }
+            r->next = f->rec; f->rec = r;
+        }
+    errno = 0;
+    return f;
+}
+void dbm_close(struct dbm_file *f)
+{
+    struct dbm_rec *r, *next;
+    if (!f) return;
+    if (f->dirty && !ftruncate(f->fd, 0) && !lseek(f->fd, 0, SEEK_SET)) {
+        FILE *o = fdopen(dup(f->fd), "wb");
+        if (o) {
+            fwrite(DBM_MAGIC, 1, 8, o);
+            for (r = f->rec; r; r = r->next) { int n[2] = { r->klen, r->vlen }; fwrite(n, 4, 2, o); fwrite(r->k, 1, (size_t)r->klen, o); fwrite(r->v, 1, (size_t)r->vlen, o); }
+            fclose(o);
+        }
+    }
+    for (r = f->rec; r; r = next) { next = r->next; free(r->k); free(r->v); free(r); }
+    close(f->fd); free(f->path); free(f);
+    errno = 0;
+}
+uint64_t dbm_fetch(struct dbm_file *f, uint64_t key)
+{
+    int n;
+    char *k = datum_copy(key, &n);
+    struct dbm_rec *r = *dbm_at(f, k, n);
+    free(k);
+    if (!r) return 0;
+    lm_raw(r->v, r->vlen);
+    return datum(r->v, r->vlen);
+}
+int dbm_store(struct dbm_file *f, uint64_t key, uint64_t val, int how)             /* DBM_INSERT 0, DBM_REPLACE 1 */
+{
+    int n;
+    char *k = datum_copy(key, &n);
+    struct dbm_rec **at = dbm_at(f, k, n), *r = *at;
+    if (!f->wr) { free(k); return -1; }
+    if (r && !how) { free(k); return 1; }
+    if (!r) { r = *at = calloc(1, sizeof *r); r->k = k; r->klen = n; } else { free(k); free(r->v); }
+    r->v = datum_copy(val, &r->vlen);
+    f->dirty = 1;
+    return 0;
+}
+int dbm_delete(struct dbm_file *f, uint64_t key)
+{
+    int n;
+    char *k = datum_copy(key, &n);
+    struct dbm_rec **at = dbm_at(f, k, n), *r = *at;
+    free(k);
+    if (!r || !f->wr) return -1;
+    if (f->walk == r) f->walk = r->next;
+    *at = r->next; free(r->k); free(r->v); free(r);
+    f->dirty = 1;
+    return 0;
+}
+uint64_t dbm_nextkey(struct dbm_file *f)
+{
+    struct dbm_rec *r = f->walk;
+    if (!r) return 0;
+    f->walk = r->next;
+    lm_raw(r->k, r->klen);
+    return datum(r->k, r->klen);
+}
+uint64_t dbm_firstkey(struct dbm_file *f) { f->walk = f->rec; return dbm_nextkey(f); }
+
+/* ---- lfmt, vpfmt: messages with a severity, their text as "catalogue:number:text" -------------------------------- */
+static const char *msg_text(const char *f)
+{
+    const char *c = strchr(f, ':'), *d;
+    if (!c) return f;
+    for (d = c + 1; *d >= '0' && *d <= '9'; d++);
+    return d > c + 1 && *d == ':' ? d + 1 : f;
+}
+static void msg_head(FILE *h, long flags)
+{
+    static const char *const sev[] = { "HALT", "ERROR", "WARNING", "INFO" };
+    if (!(flags & 0x100) && (flags & 0xff) < 4) fprintf(h, "%s: ", sev[flags & 0xff]);             /* MM_NOSTD */
+}
+int vpfmt(struct ifile *f, long flags, const char *fmt, uintptr_t iap)
+{
+    FILE *h = host_of(f);
+    const char *t = msg_text(fmt);
+    int r;
+    msg_head(h, flags);
+    { VA(t, 0); r = vfprintf(h, t, ap); }
+    sync_flags(f, h);
+    return r;
+}
+int lfmt(struct ifile *f, long flags, const char *fmt, ...)
+{
+    FILE *h = host_of(f);
+    va_list ap;
+    int r;
+    msg_head(h, flags);
+    va_start(ap, fmt);
+    r = vfprintf(h, msg_text(fmt), ap);
+    va_end(ap);
+    sync_flags(f, h);
+    return r;
+}
+
+int isnumber(int c) { return c >= '0' && c <= '9'; }
+int __us_rsthread_malloc;                                             /* threads that share malloc: it always locks here */
+long altzone;
+static void __attribute__((constructor)) altzone_init(void) { tzset(); altzone = timezone - (daylight ? 3600 : 0); }
+const char *sgigetdsoversion(const char *name) { (void)name; return ""; }
+/* libwebviewer refers to these, and no library of IRIX 6.5 has them; there the call would end in rld */
+NOT_HERE(setCookieVerifier__13CookieManagerSGRCQ2_17VkWebViewerCookie14CookieVerifier)
+NOT_HERE(setFileChangedNotifier__13CookieManagerSGRCQ2_17VkWebViewerCookie19FileChangedNotifier)
+
+/* ---- the cache is the hardware's business here; floating-point classes and traps (libfpe) ------------------------ */
+int cacheflush(void *a, int n, int which) { (void)a; (void)n; (void)which; return 0; }
+int cachectl(void *a, int n, int op) { (void)a; (void)n; (void)op; return 0; }
+int __trap_fpe_override;
+#include <math.h>
+static int fp_class(double d, uint64_t quiet, uint64_t bits)
+{
+    int neg = signbit(d) != 0;
+    switch (fpclassify(d)) {
+    case FP_NAN: return bits & quiet ? 1 : 0;                         /* FP_QNAN 1, FP_SNAN 0 */
+    case FP_INFINITE: return 2 + neg;
+    case FP_NORMAL: return 4 + neg;
+    case FP_SUBNORMAL: return 6 + neg;
+    }
+    return 8 + neg;
+}
+int fp_class_d(double d) { uint64_t b; memcpy(&b, &d, 8); return fp_class(d, 1ull << 51, b); }
+int fp_class_f(float f) { uint32_t b; memcpy(&b, &f, 4); return fpclassify(f) == FP_SUBNORMAL ? 6 + (signbit(f) != 0) : fp_class(f, 1u << 22, b); }

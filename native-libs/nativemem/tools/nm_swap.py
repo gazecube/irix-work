@@ -165,6 +165,10 @@ def string_mask(img, aligned_start=False):
         if (j - i >= 2 or short_ok) and j < n and img[j] == 0 and start_ok:
             for k in range(i, min(j + 1, n)):
                 mask[k] = 1
+        elif aligned_start and j < n and img[j] == 0 and not start_ok:
+            # the last byte of a number in front of it can be printable too: 00000360 "open  "
+            for k in range((i + 3) & -4, j + 1 if j - ((i + 3) & -4) >= 4 else 0):
+                mask[k] = 1
         i = max(j, i) + 1
     return mask
 

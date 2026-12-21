@@ -1458,3 +1458,4 @@ int irix_killpg(int pg, int i) { return killpg(pg, sig_host(i)); }
 #include "irixlibc_calls.inc"
 #include "irixlibc_x.inc"
 #include "irixlibc_sproc.inc"
+#include "irixlibc_misc.inc"
