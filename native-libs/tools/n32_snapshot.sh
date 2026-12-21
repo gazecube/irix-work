@@ -1,0 +1,35 @@
+#!/bin/sh
+# snapshot.sh : copy the lifted programs and all their libraries to live/ (bin, lib), so that rebuilds do not touch what is in use.
+# live/run PROG [ARG...] starts one.  The new copy is made next to the old one and swapped in; running programs keep their files.
+cd /home/nekron/opt/claude-work/n32 || exit 1
+rm -rf /home/nekron/opt/claude-work/n32/live.new
+mkdir -p live.new/bin live.new/lib
+for p in usr_sbin_xwsh:xwsh usr_sbin_fm:fm usr_bin_X11_4Dwm:4Dwm usr_bin_X11_toolchest:toolchest usr_bin_X11_xconfirm:xconfirm usr_sbin_desktop:desktop usr_sbin_background:background usr_sbin_windows:windows usr_sbin_iconcatalog:iconcatalog; do
+	cp "smoke/bin/${p%%:*}" "live.new/bin/${p##*:}" || exit 1
+done
+for f in $(for b in live.new/bin/*; do ldd "$b" 2>/dev/null; done | awk '/claude-work/{print $3}' | sort -u); do cp -L "$f" live.new/lib/ || exit 1; done
+cp netguard32.so live.new/lib/
+# the library path inside the files: the copy's own directory
+python3 - <<'PY'
+import glob
+old = [b'/home/nekron/opt/claude-work/n32/smoke/out:/home/nekron/opt/claude-work/n32/out\0', b'$ORIGIN\0']
+new = b'/home/nekron/opt/claude-work/n32/live/lib\0'
+for f in glob.glob('/home/nekron/opt/claude-work/n32/live.new/*/*'):
+    b = open(f, 'rb').read()
+    if old[0] in b:
+        b = b.replace(old[0], new.ljust(len(old[0]), b'\0'), 1)
+        open(f, 'wb').write(b)
+    elif old[1] not in b and b'libnetguard' not in b and 'netguard' not in f:
+        print('no library path in', f)
+PY
+cat > live.new/run <<'EOR'
+#!/bin/sh
+# run PROG [ARG...] : a lifted program from this copy, its network calls limited to this machine (its children's are not)
+p=$1; shift
+LD_PRELOAD=/home/nekron/opt/claude-work/n32/live/lib/netguard32.so exec "/home/nekron/opt/claude-work/n32/live/bin/$p" "$@"
+EOR
+chmod +x live.new/run
+rm -rf /home/nekron/opt/claude-work/n32/live.old
+[ -d live ] && mv live live.old
+mv live.new live
+ls live/bin | tr '\n' ' '; ls live/lib | wc -l; du -sh live | cut -f1

@@ -86,6 +86,8 @@ DYN_RESERVE = 1 << 18        # room below the frame for a function that moves it
 VA_SLOTS = 64                # stack arguments copied behind the frame of a function that homes its registers
 PROTO = 'uint64_t %s(' + ', '.join('uint64_t a%d' % k for k in range(NARGS)) + ', ...)'
 CALLT = '((uint64_t (*)(uint64_t, ...))(uintptr_t)(%s))'
+# the second result register (structures of 9 to 16 bytes): places in the generated text, settled when it is complete
+R3IN, R3OUT = ' /*r3 in*/', '/*r3 out*/ '
 NCALLT = '((uint64_t (*)(int32_t, ...))(uintptr_t)(%s))'     # i386: 4-byte argument words
 
 
@@ -524,10 +526,18 @@ class Lifter:
                 st = self.typed_call(target, proto)
                 if st:
                     return st
-            return '%sr2 = (uint64_t)(int64_t)(int32_t)%s(%s);%s%s' % (
-                pre, NCALLT % target, ', '.join('(int32_t)%s' % a for a in self.args()), post,
-                self.narrow(proto['ret']) if proto and proto['ret'] not in ('i4', 'u4') else '')
-        return '%sr2 = %s(%s);%s%s' % (pre, CALLT % target, ', '.join(self.args()), post, self.narrow(proto['ret']) if proto else '')
+            if proto:
+                return '%sr2 = (uint64_t)(int64_t)(int32_t)%s(%s);%s%s' % (
+                    pre, NCALLT % target, ', '.join('(int32_t)%s' % a for a in self.args()), post,
+                    self.narrow(proto['ret']) if proto['ret'] not in ('i4', 'u4') else '')
+            # Through a pointer, to who knows whom.  The words carry the low halves; the whole registers go along in
+            # lift_wa, marked with the target's address: a lifted target takes them from there (its n_ entry), and
+            # leaves its whole result the same way.  (Structures by value, 64-bit integers, C++ member pointers.)
+            args = self.args()
+            return '{ uint32_t w_ = (uint32_t)(uintptr_t)(%s); %s%s lift_wt = w_; lift_wrt = 0; r2 = (uint64_t)(int64_t)(int32_t)%s(%s); if (lift_wrt == w_) r2 = lift_wr;%s%s }' % (
+                target, pre, ' '.join('lift_wa[%d] = %s;' % (k, a) for k, a in enumerate(args[:16])),
+                NCALLT % target, ', '.join('(int32_t)%s' % a for a in args), post, R3IN)
+        return '%sr2 = %s(%s);%s%s' % (pre, CALLT % target, ', '.join(self.args()), post, self.narrow(proto['ret']) if proto else R3IN)
 
     def tail(self, target, name=None, wide=False):
         proto = self.img.protos.get(name) if name else None
@@ -541,8 +551,28 @@ class Lifter:
     def outarg(self, k):
         return '*(uint64_t *)(uintptr_t)(r29 + %d)' % (8 * k) if self.dyn else '*(uint64_t *)(frame + %d)' % (8 * k)
 
+    def second_result(self, body):
+        """r3 after a call is the callee's when the code goes on to read it before writing it."""
+        writes = any(re.search(r'\br3 = ', l) for l in body)
+        out = []
+        for n, l in enumerate(body):
+            l = l.replace(R3OUT, 'lift_r3 = r3; ' if writes else '')
+            while R3IN in l:
+                want = False
+                for later in [l[l.index(R3IN) + len(R3IN):]] + body[n + 1:n + 40]:
+                    m = re.search(r'\br3\b', later.split(R3IN)[0])
+                    if m:
+                        head = re.match(r'\s*(?:\{ )?r3 = ([^;]*);', later[max(0, later.rfind(';', 0, m.start()) + 1):])
+                        want = not head or bool(re.search(r'\br3\b', head.group(1)))
+                        break
+                    if re.match(r'L_\w+:', later) or 'goto L_' in later or 'return r2;' in later or R3IN in later:
+                        break
+                l = l.replace(R3IN, ' r3 = lift_r3;' if want else '', 1)
+            out.append(l)
+        return out
+
     def ret(self):
-        return ('lift_fpr = f[0]; ' if self.fp else '') + 'return r2;'
+        return ('lift_fpr = f[0]; ' if self.fp else '') + R3OUT + 'return r2;'
 
     def goto(self, t):
         if self.addr <= t < self.end:
@@ -1198,6 +1228,7 @@ class Lifter:
         if self.fp:
             out.append('    uint64_t f[32] = {0}; int fcc[8] = {0}; (void)fcc; ' +
                        ' '.join('f[%d] = lift_fpa[%d];' % (12 + k, k) for k in range(8)))
+        body = self.second_result(body)
         text = '\n'.join(out + body + ['}'])
         missing = [t for t in self.labels if ('L_%x:;' % t) not in text]
         if missing:
@@ -1419,7 +1450,12 @@ def main():
         w.write('static inline double FD(uint64_t v) { union { uint64_t u; double d; } x; x.u = v; return x.d; }\n')
         w.write('static inline uint64_t SF(uint64_t o, float v) { union { uint32_t u; float f; } x; x.f = v; return x.u; }\n')
         w.write('static inline uint64_t DF(double v) { union { uint64_t u; double d; } x; x.d = v; return x.u; }\n')
-        w.write('__thread uint64_t lift_fpa[8] __attribute__((weak)); __thread uint64_t lift_fpr __attribute__((weak));\n')
+        w.write('#define LTLS __attribute__((weak, tls_model("initial-exec")))\n'
+                '__thread uint64_t lift_fpa[8] LTLS; __thread uint64_t lift_fpr LTLS; __thread uint64_t lift_r3 LTLS;\n')
+        if PW == 4:
+            w.write('__thread uint64_t lift_wa[16] LTLS; __thread uint64_t lift_wr LTLS; __thread uint32_t lift_wt LTLS; __thread uint32_t lift_wrt LTLS;\n'
+                    'static __attribute__((noinline)) void lift_take(uint64_t *b, unsigned n) { unsigned k; lift_wt = 0; '
+                    'for (k = 0; k < n; k++) if ((uint32_t)lift_wa[k] == (uint32_t)b[k]) b[k] = lift_wa[k]; }\n')
         w.write('extern char __img_%s[] __attribute__((visibility("hidden")));\n#define IMG __img_%s\n' % (name, name))
         w.write('#include "lift64_mem.h"\n')
         for n_, c in sorted(img.syms.items(), key=lambda kv: int(kv[1][1:])):
@@ -1472,7 +1508,10 @@ def main():
                 k = img.nstk.get(a, 0)
                 ps = ['int32_t a%d' % j for j in range(NARGS)] + ['int32_t s%d' % j for j in range(k)]
                 vs = ['(uint64_t)(int64_t)a%d' % j for j in range(NARGS)] + ['(uint64_t)(int64_t)s%d' % j for j in range(k)]
-                w.write('uint64_t n_%08x(%s) { return %s(%s); }\n' % (a, ', '.join(ps), img.fstart[a], ', '.join(vs)))
+                w.write('uint64_t n_%08x(%s) { uint64_t b[] = {%s}, r; if (lift_wt == (uint32_t)(uintptr_t)n_%08x) lift_take(b, %d); '
+                        'r = %s(%s); lift_wr = r; lift_wrt = (uint32_t)(uintptr_t)n_%08x; return r; }\n' % (
+                            a, ', '.join(ps), ', '.join(vs[:16]), a, min(16, len(vs)), img.fstart[a],
+                            ', '.join('b[%d]' % j if j < 16 else v for j, v in enumerate(vs)), a))
         for s in e.dynsyms:
             if s['name'] not in ('_init', '_fini') and s['name'] and s['shndx'] and s['type'] == 2 and s['value'] in img.fstart and re.fullmatch(r'[A-Za-z_$][\w$]*', s['name']):
                 w.write('extern __typeof(%s) ex_%s __asm__("%s") __attribute__((alias("%s")));\n' % (img.entry(s['value']), s['name'], s['name'], img.entry(s['value'])))

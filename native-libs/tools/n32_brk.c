@@ -18,7 +18,7 @@ int main(int c, char **v)
     else p = atoi(v[1]);
     snprintf(f, 64, "/proc/%d/maps", p); h = fopen(f, "r"); fgets(l, 300, h); sscanf(l, "%llx", &base);
     if (!launch) { if (ptrace(PTRACE_ATTACH, p, 0, 0)) { perror("attach"); return 1; } waitpid(p, &st, 0); }
-    for (i = 2; i < c; i++, n++) { char *q = strchr(v[i], ':'); snprintf(b[n].n, 60, "%.*s", (int)(q - v[i]), v[i]); b[n].a = base + strtoul(q + 1, 0, 16);
+    for (i = 2; i < c; i++, n++) { char *q = strchr(v[i], ':'); snprintf(b[n].n, 60, "%.*s", (int)(q - v[i]), v[i]); b[n].a = q[1] == '=' ? strtoul(q + 2, 0, 16) : base + strtoul(q + 1, 0, 16);
         b[n].o = ptrace(PTRACE_PEEKTEXT, p, (long)b[n].a, 0); ptrace(PTRACE_POKETEXT, p, (long)b[n].a, (b[n].o & ~0xffl) | 0xcc); }
     sa.sa_handler = al; sigaction(SIGALRM, &sa, 0); alarm(4);
     ptrace(PTRACE_CONT, p, 0, 0);
@@ -31,7 +31,7 @@ int main(int c, char **v)
         ptrace(PTRACE_GETREGS, p, 0, &r); r.rip--;
         for (i = 0; i < n && b[i].a != (unsigned)r.rip; i++);
         if (i == n) { ptrace(PTRACE_CONT, p, 0, 0); continue; }
-        printf("%s(", b[i].n); { int k; for (k = 0; k < 4; k++) printf("%x ", (unsigned)ptrace(PTRACE_PEEKDATA, p, r.rsp + 4 + 8 * k, 0)); } { unsigned a4 = (unsigned)ptrace(PTRACE_PEEKDATA, p, r.rsp + 4 + 24, 0); int k; char t[25] = ""; errno = 0; for (k = 0; k < 3; k++) { long q = ptrace(PTRACE_PEEKDATA, p, (long)a4 + 8 * k, 0); memcpy(t + 8 * k, &q, 8); } printf(") 4th=\"%s\"\n", t); } fflush(stdout);
+        printf("%s(", b[i].n); { int k; for (k = 0; k < 4; k++) printf("%x ", (unsigned)ptrace(PTRACE_PEEKDATA, p, r.rsp + 4 + 8 * k, 0)); } { unsigned a4 = (unsigned)ptrace(PTRACE_PEEKDATA, p, r.rsp + 4 + 24, 0); int k; char t[25] = ""; errno = 0; for (k = 0; k < 3; k++) { long q = ptrace(PTRACE_PEEKDATA, p, (long)a4 + 8 * k, 0); memcpy(t + 8 * k, &q, 8); } printf(") 4th=\"%s\" this:", t); { unsigned a0 = (unsigned)ptrace(PTRACE_PEEKDATA, p, r.rsp + 4, 0); for (k = 0; k < 8; k++) printf(" %x", (unsigned)ptrace(PTRACE_PEEKDATA, p, (long)a0 + 4 * k, 0)); printf("\n"); } } fflush(stdout);
         ptrace(PTRACE_SETREGS, p, 0, &r); ptrace(PTRACE_POKETEXT, p, (long)b[i].a, b[i].o);
         ptrace(PTRACE_SINGLESTEP, p, 0, 0); waitpid(p, &st, 0);
         ptrace(PTRACE_POKETEXT, p, (long)b[i].a, (b[i].o & ~0xffl) | 0xcc);
