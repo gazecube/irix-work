@@ -16,3 +16,5 @@ static int bad(const char *w, const unsigned char *a)
 int connect(int s, void *a, unsigned n) { int (*p)(int, void *, unsigned) = dlsym(NEXT, "connect"); return bad("connect", a) ? -1 : p(s, a, n); }
 int sendto(int s, void *b, unsigned l, int f, void *a, unsigned n) { int (*p)(int, void *, unsigned, int, void *, unsigned) = dlsym(NEXT, "sendto"); return bad("sendto", a) ? -1 : p(s, b, l, f, a, n); }
 int sendmsg(int s, void **m, int f) { int (*p)(int, void *, int) = dlsym(NEXT, "sendmsg"); return bad("sendmsg", m[0]) ? -1 : p(s, m, f); }
+extern int unsetenv(const char *);
+__attribute__((constructor)) static void once(void) { unsetenv("LD_PRELOAD"); }      /* not for the programs it starts */
