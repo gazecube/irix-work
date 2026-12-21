@@ -206,14 +206,16 @@ int irix_bind(int s, uintptr_t a, int n) { struct sockaddr_storage h; socklen_t 
 #define NAMECALL(f) int irix_##f(int s, uintptr_t a, int *n) { struct sockaddr_storage h; socklen_t l = sizeof h; int r; memset(&h, 0, sizeof h); r = f(s, (void *)&h, &l); SETERR(); if (r >= 0) sa_out(a, n, &h, l); return r; }
 NAMECALL(accept) NAMECALL(getsockname) NAMECALL(getpeername)
 static int msg_host(int f) { return (f & 7) | (f & 0x40 ? MSG_WAITALL : 0) | (f & 0x80 ? MSG_DONTWAIT : 0); }
-long irix_send(int s, const void *b, size_t n, int f) { long r = send(s, b, n, msg_host(f)); SETERR(); return r; }
-long irix_recv(int s, void *b, size_t n, int f) { long r = recv(s, b, n, msg_host(f)); SETERR(); if (r > 0) sh_clear(b, (size_t)r); return r; }
+long irix_send(int s, const void *b, size_t n, int f) { void *c; long r = send(s, lm_wire(b, n, &c), n, msg_host(f)); SETERR(); free(c); return r; }
+long irix_recv(int s, void *b, size_t n, int f) { long r = recv(s, b, n, msg_host(f)); SETERR(); if (r > 0) lm_raw(b, r); return r; }
 long irix_sendto(int s, const void *b, size_t n, int f, uintptr_t a, int al)
 {
     struct sockaddr_storage h;
     socklen_t l = a ? sa_in(&h, a, (socklen_t)al) : 0;
-    long r = sendto(s, b, n, msg_host(f), a ? (void *)&h : 0, l);
+    void *c;
+    long r = sendto(s, lm_wire(b, n, &c), n, msg_host(f), a ? (void *)&h : 0, l);
     SETERR();
+    free(c);
     return r;
 }
 long irix_recvfrom(int s, void *b, size_t n, int f, uintptr_t a, int *al)
@@ -224,7 +226,7 @@ long irix_recvfrom(int s, void *b, size_t n, int f, uintptr_t a, int *al)
     memset(&h, 0, sizeof h);
     r = recvfrom(s, b, n, msg_host(f), (void *)&h, &l);
     SETERR();
-    if (r > 0) sh_clear(b, (size_t)r);
+    if (r > 0) lm_raw(b, r);
     if (r >= 0) sa_out(a, al, &h, l);
     return r;
 }
