@@ -55,3 +55,4 @@ $G -Wl,-soname,libXm.so.1 -o out/libXm.so.1 Xm/all_renamed.o -l:libXt.so -l:libc
 $G -Wl,-soname,libC.so.2 -o out/libC.so.2 C/all_renamed.o -Wl,--defsym=clog=irix_clog -l:libc.so.1 -lm $LF
 $G -Wl,-soname,libCsup.so -o out/libCsup.so Csup/all_renamed.o -l:libc.so.1 -lm $LF
 ls -la out/*.so*
+python3 /home/nekron/Projects/irix-work/native-libs/tools/n32_rebase.py /home/nekron/opt/claude-work/n32/so_locations out/libc.so.1 out/libXt.so out/libXm.so.1 out/libC.so.2 out/libCsup.so out/libGL.so out/libgl.so

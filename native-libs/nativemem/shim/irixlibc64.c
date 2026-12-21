@@ -433,7 +433,76 @@ int irix_fprintf(struct ifile *f, const char *fmt, ...)
     sync_flags(f, h);
     return r;
 }
-int irix_vfprintf(struct ifile *f, const char *fmt, va_list ap) { FILE *h = host_of(f); int r = vfprintf(h, fmt, ap); sync_flags(f, h); return r; }
+/* An IRIX va_list is the address of the next argument, eight bytes apart in N32 and N64 alike.  The host's holds words
+ * of the host's sizes: the format says which.  `scan`: every conversion takes a pointer. */
+#define VA_BYTES 1024
+static void va_build(va_list *out, char *buf)
+{
+#if ILP32
+    *(char **)out = buf;
+#else
+    struct { unsigned gp, fp; void *over, *save; } *v = (void *)out;     /* everything from the overflow area */
+    v->gp = 48; v->fp = 176; v->over = buf; v->save = 0;
+#endif
+}
+static void va_conv(va_list *out, char *buf, const char *fmt, uintptr_t ap, int scan)
+{
+    char *o = buf;
+    lift_tag t;
+    const char *f = fmt;
+#define SLOT() (ap = (ap + 7) & ~(uintptr_t)7, ap += 8, LD8(ap - 8, &t))
+#define WORD() do { uint64_t v_ = SLOT(); if (o < buf + VA_BYTES - 16) { if (ILP32) { *(uint32_t *)o = (uint32_t)v_; o += 4; } else { *(uint64_t *)o = v_; o += 8; } } } while (0)
+    while (f && *f) {
+        int wide = 0, big = 0, skip = 0;
+        if (*f++ != '%') continue;
+        for (; *f && !strchr("diouxXcCsSpneEfFgGaA%[", *f); f++) {
+            if (*f == '*') { if (scan) skip = 1; else WORD(); }
+            else if (*f == 'l') wide++;
+            else if (*f == 'L') big = 1;
+            else if (*f == 'j') wide = 2;
+        }
+        if (!*f) break;
+        if (*f == '%') { f++; continue; }
+        if (scan) {
+            int set = *f == '[';
+            if (!skip) WORD();
+            f++;
+            if (set) { if (*f == '^') f++; if (*f == ']') f++; while (*f && *f != ']') f++; if (*f) f++; }
+            continue;
+        }
+        if (strchr("eEfFgGaA", *f) && big) {                /* long double: a pair of doubles on a 16-byte boundary */
+            double hi, lo;
+            uint64_t v;
+            ap = (ap + 15) & ~(uintptr_t)15;
+            v = SLOT(); memcpy(&hi, &v, 8);
+            v = SLOT(); memcpy(&lo, &v, 8);
+            if (o < buf + VA_BYTES - 32) {
+                if (!ILP32) o = (char *)(((uintptr_t)o + 15) & ~(uintptr_t)15);
+                *(long double *)o = (long double)hi + lo;
+                o += sizeof(long double);
+            }
+        } else if (strchr("eEfFgGaA", *f) || (ILP32 && wide >= 2 && strchr("diouxX", *f))) {
+            uint64_t v = SLOT();
+            if (o < buf + VA_BYTES - 16) { memcpy(o, &v, 8); o += 8; }
+        } else
+            WORD();
+        f++;
+    }
+#undef WORD
+#undef SLOT
+    va_build(out, buf);
+}
+#define VA(fmt, scan) char vab_[VA_BYTES] __attribute__((aligned(16))); va_list ap; va_conv(&ap, vab_, fmt, iap, scan)
+int irix_vfprintf(struct ifile *f, const char *fmt, uintptr_t iap) { VA(fmt, 0); FILE *h = host_of(f); int r = vfprintf(h, fmt, ap); sync_flags(f, h); return r; }
+int irix_vprintf(const char *fmt, uintptr_t iap) { VA(fmt, 0); return vprintf(fmt, ap); }
+int irix_vsprintf(char *s, const char *fmt, uintptr_t iap) { VA(fmt, 0); return vsprintf(s, fmt, ap); }
+int irix_vsnprintf(char *s, size_t n, const char *fmt, uintptr_t iap) { VA(fmt, 0); return vsnprintf(s, n, fmt, ap); }
+void irix_vsyslog(int pri, const char *fmt, uintptr_t iap)
+{
+    extern void vsyslog(int, const char *, va_list);
+    VA(fmt, 0);
+    vsyslog(pri, fmt, ap);
+}
 int irix_fscanf(struct ifile *f, const char *fmt, ...)
 {
     FILE *h = host_of(f);
@@ -887,7 +956,7 @@ long BSDtelldir(void *d) { return telldir(d); }
 /* ---- Smaller pieces programs ask for ----------------------------------------------------------------------------- */
 int _mplib_get_thread_type(void) { return 0; }                 /* not an MP library thread */
 char *gettxt(const char *id, const char *dflt) { (void)id; return (char *)dflt; }   /* no message catalogues */
-int _doscan(struct ifile *f, const char *fmt, va_list ap) { FILE *h = host_of(f); int r = vfscanf(h, fmt, ap); sync_flags(f, h); return r; }
+int _doscan(struct ifile *f, const char *fmt, uintptr_t iap) { VA(fmt, 1); FILE *h = host_of(f); int r = vfscanf(h, fmt, ap); sync_flags(f, h); return r; }
 int _daemonize(int flags, int fd1, int fd2, int fd3) { (void)flags; (void)fd1; (void)fd2; (void)fd3; return daemon(1, 1); }
 /* sys_errlist: the host's messages; the numbers are not translated yet (IRIX and Linux agree up to 34) */
 /* (under irix_ names: the host libc still carries symbols of the plain names) */
@@ -958,7 +1027,7 @@ struct ifile *irix_freopen(const char *path, const char *mode, struct ifile *f)
 struct ifile *irix_tmpfile(void) { return wrap(tmpfile(), "w+"); }
 int irix_fgetpos(struct ifile *f, long long *pos) { long long p = ftello(host_of(f)); if (p < 0) return -1; *pos = p; return 0; }
 int irix_fsetpos(struct ifile *f, const long long *pos) { return fseeko(host_of(f), (off_t)*pos, SEEK_SET); }
-int irix_vfscanf(struct ifile *f, const char *fmt, va_list ap) { FILE *h = host_of(f); int r = vfscanf(h, fmt, ap); sync_flags(f, h); return r; }
+int irix_vfscanf(struct ifile *f, const char *fmt, uintptr_t iap) { VA(fmt, 1); FILE *h = host_of(f); int r = vfscanf(h, fmt, ap); sync_flags(f, h); return r; }
 int irix_getw(struct ifile *f) { FILE *h = host_of(f); int r = getw(h); sync_flags(f, h); return r; }
 int irix_putw(int w, struct ifile *f) { return putw(w, host_of(f)); }
 
