@@ -1144,9 +1144,8 @@ static unsigned long tas(unsigned long *p, unsigned long v)
     return old;
 }
 unsigned long (*__test_and_set)(unsigned long *, unsigned long) = tas;
-/* sproc threads, the MP runtime and the rld interface: not provided; a program that gets here says so and stops */
+/* the MP runtime and the rld interface: not provided; a program that gets here says so and stops (sproc: irixlibc_sproc.inc) */
 #define NOT_HERE(name) long name(void) { fprintf(stderr, "libc.so.1: %s is not provided\n", #name); abort(); }
-NOT_HERE(sproc) NOT_HERE(_sproc) NOT_HERE(sprocsp) NOT_HERE(_sprocsp) NOT_HERE(nsproc) NOT_HERE(_nsproc)
 NOT_HERE(__mp_parallel_do) NOT_HERE(__mp_parallel_do_64) NOT_HERE(__mp_region) NOT_HERE(_mplib_get_thread_id)
 void _dsm_crt_init(void) { }                 /* start-up hook of distributed shared memory: nothing to set up */
 NOT_HERE(_rld_new_interface) NOT_HERE(_sigtramp)
@@ -1458,3 +1457,4 @@ int irix_killpg(int pg, int i) { return killpg(pg, sig_host(i)); }
 #include "irixlibc_sys.inc"
 #include "irixlibc_calls.inc"
 #include "irixlibc_x.inc"
+#include "irixlibc_sproc.inc"

@@ -394,7 +394,7 @@ class Lifter:
         self.symreg = {}                       # reg -> name of the imported symbol whose address it holds
         self.shifted = {}                      # reg -> shift count of the dsll/sll that made it (an index times a row size)
         self.rowbase = {}                      # reg -> (table address, row size): a row of a static table
-        self.tagged = {i.rt for i in self.insns if i.op in (0x37, 0x23, 0x27, 0x21, 0x25)} - {0, 28, 29}   # loaded from memory somewhere
+        self.tagged = {i.rt for i in self.insns if i.op in (0x37, 0x23, 0x27, 0x21, 0x25, 0x22, 0x1a)} - {0, 28, 29}   # loaded from memory somewhere
         self.fixed = {}                        # callee-saved reg -> the one GOT load that defines it
         self.fixedsym = {}
         self.fp = any(i.op in (0x11, 0x31, 0x35, 0x39, 0x3d) or (i.op == 0 and i.fn == 1 and i.rd) for i in self.insns)
@@ -661,6 +661,10 @@ class Lifter:
             return 'ST1((uintptr_t)%s, (uint8_t)%s);' % (a, self.R(i.rt))
         return 'ST%d((uintptr_t)%s, (%s)%s, %s);' % (width, a, ctype, self.R(i.rt), self.T(i.rt))
 
+    def unaligned(self, i, form):
+        st = self.W(i.rt, form % (self.R(i.rs), i.imm, '&t%d' % i.rt if i.rt in self.tagged else '&tx'))
+        return st.replace(' t%d = 0;' % i.rt, '') if st else st      # the load set the tag
+
     def got(self, i, idx):
         e = self.img.elf
         kind, v = e.got_entry(idx)
@@ -831,17 +835,17 @@ class Lifter:
         if op in self.LD or op in self.ST:
             return self.mem(i)
         if op == 0x1a:                          # ldl: with the ldr that follows, an unaligned doubleword
-            return W(rt, '({ uint64_t v_; __builtin_memcpy(&v_, (void *)(uintptr_t)(%s + %d), 8); v_; })' % (R(rs), i.imm))
+            return self.unaligned(i, 'LDU8((uintptr_t)(%s + %d), %s)')
         if op == 0x1b:
             return None
         if op == 0x2c:
-            return '{ uint64_t v_ = %s; __builtin_memcpy((void *)(uintptr_t)(%s + %d), &v_, 8); }' % (R(rt), R(rs), i.imm)
+            return 'STU8((uintptr_t)(%s + %d), %s, %s);' % (R(rs), i.imm, R(rt), self.T(rt))
         if op == 0x2d:
             return None
         if op == 0x22:                          # lwl: with the lwr that follows, an unaligned word
-            return W(rt, '({ int32_t v_; __builtin_memcpy(&v_, (void *)(uintptr_t)(%s + %d), 4); (uint64_t)(int64_t)v_; })' % (R(rs), i.imm))
+            return self.unaligned(i, '(uint64_t)(int64_t)(int32_t)LDU4((uintptr_t)(%s + %d), %s)')
         if op == 0x2a:
-            return '{ uint32_t v_ = (uint32_t)%s; __builtin_memcpy((void *)(uintptr_t)(%s + %d), &v_, 4); }' % (R(rt), R(rs), i.imm)
+            return 'STU4((uintptr_t)(%s + %d), (uint32_t)%s, %s);' % (R(rs), i.imm, R(rt), self.T(rt))
         if op in (0x26, 0x2e):
             return None
         if op == 0x13:                          # MIPS IV: indexed FP loads and stores, multiply-add
@@ -1280,6 +1284,19 @@ def swap_data(img):
         n = len(b)
         strs = nm_swap.string_mask(b, aligned_start=True) if s['name'] in ('.data', '.rodata', '.srdata', '.sdata') else bytearray(n)
         base = s['addr']
+        # Two or three printable bytes at the end of a word, alone between zeros, are a number unless something refers to
+        # them: 00002040 in Xt's table of event masks is not the text " @".
+        i = 0
+        while i < n:
+            if not strs[i]:
+                i += 1
+                continue
+            j = i
+            while j < n and strs[j]:
+                j += 1
+            if j - i <= 4 and (base + i) % 4 and base + i not in targets and b[j - 1] == 0 and not any(b[i & -4:i]):
+                strs[i:j] = bytes(j - i)
+            i = j
         # A short string right behind a number ("3" after 0000000f) looks like another number.  When a pointer or the
         # code refers to its first byte, and nothing loads it as a number, it is a string.
         for a in targets:

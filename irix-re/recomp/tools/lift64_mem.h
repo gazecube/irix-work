@@ -40,6 +40,7 @@ extern uint8_t *lift_sh_base;                 /* 32-bit process: the libc layer 
 #define ST_Q 0x0fu                       /* both halves 3 */
 #define T8 0x100u                        /* tag: composed by an 8-byte load; low byte = the cell's shadow */
 #define T4 0x200u                        /* by a 4-byte load; bits 0-1 half state, bits 2-3 its quarter bits */
+#define ST_RAW 3u                        /* in a T4 tag: unmarked memory read at an unaligned address, no 32-bit value */
 #define T2 0x400u                        /* by a 2-byte load; bit 0: 1 native 16-bit value, 0 bytes; bit 1: unknown */
 
 typedef uint16_t lift_tag;
@@ -134,6 +135,7 @@ static inline void ST4(uintptr_t a, uint32_t v, lift_tag t)
     if ((SH(c) & 0x0f) == ST_Q)
         lm_split_q(c);
     h = (a >> 2) & 1;
+    if ((t & T4) && (t & 3) == ST_RAW) code = ST_U;      /* bytes of unmarked memory stay that */
     if ((t & T4) && (t & 3) == ST_N) {                   /* units read as one word go back as they were */
         code = ST_N;
         qb = (t >> 2) & 3;
@@ -214,6 +216,68 @@ static inline void ST1(uintptr_t a, uint8_t v)
     }
     *(uint8_t *)a = v;
     SH(c) = (uint8_t)((s & ~(3u << (2 * h))) | (ST_N << (2 * h)));
+}
+
+/* Unaligned words and doublewords (lwl/lwr, ldl/ldr and their stores): text and packed structures copied at odd
+ * addresses.  The value is the one a big-endian machine sees, and the tag carries the layout on, as for aligned ones:
+ * the word "open" copied from an odd address came out as "nepo" without that. */
+static inline int lm_unknown4(uintptr_t a)
+{
+    uintptr_t c = a & ~(uintptr_t)7, e = (a + 3) & ~(uintptr_t)7;
+    return !((SH(c) >> (2 * ((a >> 2) & 1))) & 3) && !((SH(e) >> (2 * (((a + 3) >> 2) & 1))) & 3);
+}
+static inline uint32_t LDU4(uintptr_t a, lift_tag *t)
+{
+    if (!(a & 3)) return LD4(a, t);
+    if (lm_unknown4(a)) { *t = T4 | ST_RAW; return LM32(a); }
+    if (!(a & 1)) {
+        lift_tag x, y;
+        uint32_t v = (uint32_t)LD2(a, &x) << 16;
+        v |= LD2(a + 2, &y);
+        *t = (lift_tag)(T4 | ST_N | ((x & 3) ? 4 : 0) | ((y & 3) ? 8 : 0));
+        return v;
+    }
+    *t = T4 | ST_N;
+    return (uint32_t)LD1(a) << 24 | (uint32_t)LD1(a + 1) << 16 | (uint32_t)LD1(a + 2) << 8 | LD1(a + 3);
+}
+static inline void STU4(uintptr_t a, uint32_t v, lift_tag t)
+{
+    if (!(a & 3)) { ST4(a, v, t); return; }
+    if ((t & T4) && ((t & 3) == ST_U || (t & 3) == ST_RAW)) {        /* a copy of memory lifted code never wrote */
+        if (lm_unknown4(a)) { LM32(a) = v; return; }
+        ST1(a, (uint8_t)v); ST1(a + 1, (uint8_t)(v >> 8)); ST1(a + 2, (uint8_t)(v >> 16)); ST1(a + 3, (uint8_t)(v >> 24));
+        return;
+    }
+    if ((t & T4) && (t & 3) == ST_N && !(a & 1)) {
+        ST2(a, (uint16_t)(v >> 16), (t & 4) ? 0 : T2);
+        ST2(a + 2, (uint16_t)v, (t & 8) ? 0 : T2);
+        return;
+    }
+    ST1(a, (uint8_t)(v >> 24)); ST1(a + 1, (uint8_t)(v >> 16)); ST1(a + 2, (uint8_t)(v >> 8)); ST1(a + 3, (uint8_t)v);
+}
+static inline uint64_t LDU8(uintptr_t a, lift_tag *t)
+{
+    lift_tag x, y;
+    uint32_t hi, lo;
+    if (!(a & 7)) return LD8(a, t);
+    hi = LDU4(a, &x);
+    lo = LDU4(a + 4, &y);
+    if ((x & 3) == ST_RAW) x = T4;
+    if ((y & 3) == ST_RAW) y = T4;
+    *t = (lift_tag)(T8 | (x & 3) | (y & 3) << 2 | ((x >> 2) & 3) << 4 | ((y >> 2) & 3) << 6);
+    if (!(*t & 0xff)) return LM64(a);
+    return (uint64_t)hi << 32 | lo;
+}
+static inline void STU8(uintptr_t a, uint64_t v, lift_tag t)
+{
+    unsigned s = t & 0xff;
+    if (!(a & 7)) { ST8(a, v, t); return; }
+    if (!(t & T8) || (s & 0x0f) == ST_Q) { STU4(a, (uint32_t)(v >> 32), T4 | ST_W); STU4(a + 4, (uint32_t)v, T4 | ST_W); return; }
+    if (!s) { STU4(a, (uint32_t)v, T4 | ST_RAW); STU4(a + 4, (uint32_t)(v >> 32), T4 | ST_RAW); return; }
+    if (!(s & 3)) s |= ST_RAW;
+    if (!(s & 0x0c)) s |= ST_RAW << 2;
+    STU4(a, (uint32_t)(v >> 32), (lift_tag)(T4 | (s & 3) | ((s >> 4) & 3) << 2));
+    STU4(a + 4, (uint32_t)v, (lift_tag)(T4 | ((s >> 2) & 3) | ((s >> 6) & 3) << 2));
 }
 
 /* result tag of a bit operation: the layout of the operand that came from memory */
