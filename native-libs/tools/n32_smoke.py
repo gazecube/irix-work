@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Link and smoke-test the IRIX N32 world: every library, then every program.
 
-    smoke32.py libs              lift, compile and link every N32 library of the standard directories
+    smoke32.py libs [NAME ...]   lift, compile and link every N32 library of the standard directories (or the named ones
+                                 and what they need)
     smoke32.py progs [PATH ...]  lift, compile and link every N32 program (or the ones given), then start each
     smoke32.py all               both
 
@@ -32,7 +33,7 @@ WORK = Path('/home/nekron/opt/claude-work/n32/smoke')
 OUT = Path('/home/nekron/opt/claude-work/n32/smoke/out')      # lifted libraries
 BIN = Path('/home/nekron/opt/claude-work/n32/smoke/bin')      # lifted programs
 BASE = Path('/home/nekron/opt/claude-work/n32/out')           # libc layer and the libraries of build32.sh
-LIBDIRS = ['usr/lib32', 'lib32', 'usr/lib32/mips3']
+LIBDIRS = ['usr/lib32', 'lib32', 'usr/lib32/mips3', 'usr/lib32/internal']
 sys.path.insert(0, str(TOOLS))
 from elf_n32 import Elf                                   # noqa: E402
 
@@ -41,9 +42,9 @@ HEADERS = ('stdio.h stdlib.h string.h strings.h unistd.h fcntl.h errno.h signal.
            'sys/socket.h sys/ioctl.h sys/mman.h netinet/in.h arpa/inet.h X11/Xlib.h X11/Xutil.h X11/Xresource.h '
            'X11/Xatom.h X11/extensions/shape.h GL/gl.h GL/glx.h GL/glu.h').split()
 CF = '-m32 -msse2 -mfpmath=sse -malign-double -std=gnu11 -O1 -fPIC -fno-strict-aliasing -fwrapv -w'.split()
-NATIVE = {'libX11.so.1': ['-lX11'], 'libXext.so': ['-lXext'], 'libGL.so': ['-lGL'], 'libGLU.so': ['-lGLU'],
+NATIVE = {'libX11.so.1': ['-lX11'], 'libXext.so': ['-lXext'], 'libGL.so': [],
           'libm.so': ['-lm'], 'libc.so.1': [], 'libgen.so': [], 'libdl.so': ['-ldl'], 'libpthread.so': ['-lpthread']}
-PREBUILT = {'libXt.so', 'libXm.so.1', 'libC.so.2', 'libCsup.so'}
+PREBUILT = {'libXt.so', 'libXm.so.1', 'libC.so.2', 'libCsup.so', 'libGL.so', 'libgl.so'}
 LIBC_NAMES = set('access chmod close execl execv execvp fcntl fdopen fopen fork mkdir pipe rmdir stat vfork waitpid read write '
                  'open free malloc realloc calloc getpid kill dup dup2 unlink sleep wait lseek ioctl select'.split())
 
@@ -89,7 +90,20 @@ def find_lib(name):
         p = TREE / d / name
         if p.is_file():
             return p
+    if name.endswith('.so'):                              # a development link that the tree lacks: libwio.so -> libwio.so.1
+        for d in LIBDIRS:
+            v = sorted((TREE / d).glob(name + '.[0-9]*'))
+            if v:
+                return v[-1]
     return None
+
+
+def built(name):
+    """The lifted library for a needed name: the name itself, or the file its link in the tree points to."""
+    if (OUT / name).exists():
+        return name
+    p = find_lib(name)
+    return p.resolve().name if p and (OUT / p.resolve().name).exists() else None
 
 
 def is_n32(p, etype):
@@ -112,7 +126,7 @@ def lift_compile(src, d, name, deps, log, rec):
     cmd = ['python3', TOOLS / 'lift_n64.py', src, d, '--name', name, '--types', d / 'types.json', '--protos', d / 'protos.json',
            '--wrapped', BASE / 'shimdefs.txt']
     for x in deps:
-        if (OUT / x).exists() and find_lib(x):
+        if x not in ('libGL.so', 'libgl.so') and built(x) and find_lib(x):
             cmd += ['--lifted', find_lib(x)]
     r = run(cmd, log)
     m = re.search(r'functions=(\d+) lifted=(\d+)', r.stdout)
@@ -146,7 +160,7 @@ def link_flags(deps):
     # the libc layer first: it stands in front of the host's Xlib for a few functions (fast quarks)
     fl = ['-L' + str(OUT), '-L' + str(BASE), '-L/usr/lib', '-l:libc.so.1']
     for x in deps:
-        fl += ['-l:' + x] if (OUT / x).exists() else NATIVE.get(x, [])
+        fl += ['-l:' + built(x)] if built(x) else NATIVE.get(x, [])
     return fl + ['-l:libc.so.1', '-lX11', '-lm', '-Wl,-z,notext', '-Wl,-z,noexecstack']
 
 
@@ -180,18 +194,33 @@ def prebuilt():
             (OUT / x).symlink_to(BASE / x)
 
 
-def libs():
+def closure(names):
+    """The named libraries and everything they need, by file name."""
+    out, stack = set(), list(names)
+    while stack:
+        p = find_lib(stack.pop())
+        p = p and p.resolve()
+        if p and p.name not in out:
+            out.add(p.name)
+            stack += Elf(str(p)).needed
+    return out
+
+
+def libs(names=()):
     prebuilt()
     todo = {}
+    want = closure(names) if names else None
     for d in LIBDIRS:
         for p in sorted((TREE / d).iterdir()):
             # built by an earlier run, or tried and failed there (remove smoke/lib/NAME/tried to try again)
+            if want is not None and p.name not in want:
+                continue
             if (OUT / p.name).exists() or (WORK / 'lib' / re.sub(r'\W', '_', p.name) / 'tried').exists():
                 continue
             if p.name in todo or p.name in PREBUILT or p.name in NATIVE or p.is_symlink() or '.so' not in p.name or not is_n32(p, 3):
                 continue
             try:
-                todo[p.name] = (p, Elf(str(p)).needed)
+                todo[p.name] = (p, [find_lib(x).resolve().name if find_lib(x) else x for x in Elf(str(p)).needed])
             except Exception:                         # noqa: BLE001
                 pass
     print('%d N32 libraries' % len(todo), flush=True)
@@ -344,6 +373,6 @@ if __name__ == '__main__':
     what = sys.argv[1] if len(sys.argv) > 1 else 'all'
     WORK.mkdir(parents=True, exist_ok=True)
     if what in ('libs', 'all'):
-        libs()
+        libs(sys.argv[2:] if what == 'libs' else ())
     if what in ('progs', 'all'):
         progs(sys.argv[2:])

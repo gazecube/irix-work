@@ -772,6 +772,11 @@ int irix_XWindowEvent(Display *d, Window w, long m, XEvent *ev) { int r = XWindo
 int irix_XIfEvent(Display *d, XEvent *ev, Bool (*p)(Display *, XEvent *, XPointer), XPointer a) { int r = XIfEvent(d, ev, p, a); lm_event(ev); return r; }
 Bool irix_XCheckIfEvent(Display *d, XEvent *ev, Bool (*p)(Display *, XEvent *, XPointer), XPointer a) { Bool r = XCheckIfEvent(d, ev, p, a); if (r) lm_event(ev); return r; }
 Bool irix_XCheckMaskEvent(Display *d, long m, XEvent *ev) { Bool r = XCheckMaskEvent(d, m, ev); if (r) lm_event(ev); return r; }
+Bool irix_XCheckWindowEvent(Display *d, Window w, long m, XEvent *ev) { Bool r = XCheckWindowEvent(d, w, m, ev); if (r) lm_event(ev); return r; }
+Bool irix_XCheckTypedEvent(Display *d, int t, XEvent *ev) { Bool r = XCheckTypedEvent(d, t, ev); if (r) lm_event(ev); return r; }
+Bool irix_XCheckTypedWindowEvent(Display *d, Window w, int t, XEvent *ev) { Bool r = XCheckTypedWindowEvent(d, w, t, ev); if (r) lm_event(ev); return r; }
+int irix_XMaskEvent(Display *d, long m, XEvent *ev) { int r = XMaskEvent(d, m, ev); lm_event(ev); return r; }
+int irix_XPeekIfEvent(Display *d, XEvent *ev, Bool (*p)(Display *, XEvent *, XPointer), XPointer a) { int r = XPeekIfEvent(d, ev, p, a); lm_event(ev); return r; }
 
 /* ---- Class records that native code defines (a widget class compiled from source and linked with the lifted Xt).
  *      Lifted code reads parts of their fields (the low half of num_actions by a 16-bit load), so they need the
@@ -1164,3 +1169,5 @@ int irix_sighold(int i) { sigset_t s; sigemptyset(&s); sigaddset(&s, sig_host(i)
 int irix_sigrelse(int i) { sigset_t s; sigemptyset(&s); sigaddset(&s, sig_host(i)); return sigprocmask(SIG_UNBLOCK, &s, 0); }
 int irix_sigignore(int i) { return sig_set(i, (void (*)(int))1L, 1) == (void (*)(int))-1L ? -1 : 0; }
 int irix_killpg(int pg, int i) { return killpg(pg, sig_host(i)); }
+
+#include "irixlibc_term.inc"
