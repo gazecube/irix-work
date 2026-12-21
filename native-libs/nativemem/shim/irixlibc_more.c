@@ -17,7 +17,8 @@
 #include <X11/Xlib.h>
 
 extern int irix_errno;
-static int fail(int e) { errno = e; irix_errno = e; return -1; }
+extern void irix_seterr(void);
+static int fail(int e) { errno = e; irix_seterr(); return -1; }
 
 /* ---- arenas: one process, so an arena is the heap --------------------------------------------------------- */
 struct arena { char name[256]; void *info; };
@@ -245,6 +246,6 @@ long irix_sysconf(int n)                                /* IRIX's _SC_ numbers *
     if (n < 1 || n >= (int)(sizeof map / sizeof *map) || map[n] < 0) return fail(EINVAL);
     errno = 0;
     r = sysconf(map[n]);
-    irix_errno = errno;
+    irix_seterr();
     return r;
 }

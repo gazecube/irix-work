@@ -65,6 +65,10 @@ __attribute__((constructor(101))) static void shadow_init(void)
 #else
     void *p = mmap(SH_BASE, 1ull << 44, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
 #endif
+#if ILP32                                           /* the heap comes from brk, as on IRIX: large blocks stay below 2 GB */
+    mallopt(M_MMAP_MAX, 0);
+    mallopt(M_ARENA_MAX, 1);
+#endif
     if (p != (void *)SH_BASE) {
         fprintf(stderr, "libc.so.1: cannot map the width shadow at %p\n", (void *)SH_BASE);
         abort();
@@ -187,20 +191,60 @@ static void *lm_move(void *dv, const void *sv, size_t n)
     }
     return dv;
 }
-/* A native function has just written n plain bytes at p (sprintf, read): say so in the states.  The bytes around
- * them in the first and last cell keep their values. */
+/* A native function has just put n plain bytes at p (read, sprintf): the states become "single bytes", so a wider load
+ * composes them the big-endian way, which is right for text and for IRIX's binary files alike.  The bytes around them
+ * in the first and last cell keep their values. */
+#define ST_BYTES ((uint8_t)(ST_N | ST_N << 2))
 static void lm_raw(void *p, long n)
 {
     unsigned char keep[16], *b = p;
+    uintptr_t a = (uintptr_t)p, e = a + (uintptr_t)n, h;
     long head, tail;
-    if (!p || n <= 0 || sh_clean(p, (size_t)n)) return;
-    head = n < 8 ? n : 8;
-    tail = n < 16 ? n - head : 8;
-    memcpy(keep, b, (size_t)head);
-    memcpy(keep + 8, b + n - tail, (size_t)tail);
-    lm_native((uintptr_t)p, (uint64_t)n);
-    memcpy(b, keep, (size_t)head);
-    memcpy(b + n - tail, keep + 8, (size_t)tail);
+    if (!p || n <= 0) return;
+    if (!sh_clean(p, (size_t)n)) {
+        head = n < 8 ? n : 8;
+        tail = n < 16 ? n - head : 8;
+        memcpy(keep, b, (size_t)head);
+        memcpy(keep + 8, b + n - tail, (size_t)tail);
+        lm_native((uintptr_t)p, (uint64_t)n);
+        memcpy(b, keep, (size_t)head);
+        memcpy(b + n - tail, keep + 8, (size_t)tail);
+    }
+    for (h = a & ~(uintptr_t)3; h < e; ) {
+        if (!(h & 7) && h >= a && h + 8 <= e) {                      /* whole cells */
+            size_t cells = (e - h) / 8;
+            memset(&SH(h), ST_BYTES, cells);
+            h += 8 * cells;
+        } else {
+            unsigned k = (h >> 2) & 1, q;
+            uint8_t v = (uint8_t)((SH(h) & ~(3u << (2 * k))) | (ST_N << (2 * k)));
+            for (q = 0; q < 2; q++) if (h + 2 * q + 2 > a && h + 2 * q < e) v &= (uint8_t)~(0x10u << (2 * k + q));
+            SH(h) = v;
+            h += 4;
+        }
+    }
+}
+/* The other way: what a file or a socket gets of memory written by lifted code are the bytes a big-endian machine has
+ * there.  Returns b itself when it holds nothing but bytes, else a copy to free. */
+static int lm_isbytes(const void *b, size_t n)
+{
+    const uint8_t *a = &SH(b), *e = &SH((const char *)b + n - 1) + 1;
+    for (; n && a < e; a++) if (*a && ((*a & 5) || (*a & 0xf0))) return 0;
+    return 1;
+}
+static const void *lm_wire(const void *b, size_t n, void **copy)
+{
+    size_t k;
+    uint8_t *c;
+    *copy = 0;
+    if (!b || lm_isbytes(b, n) || !(c = malloc(n))) return b;
+    for (k = 0; k < n; k++) c[k] = LD1((uintptr_t)b + k);
+    return *copy = c;
+}
+static void lm_tobytes(void *b, size_t n)                             /* the same in place, for a shared file mapping */
+{
+    void *c;
+    if (n && lm_wire(b, n, &c) != b) { sh_clear(b, n); memcpy(b, c, n); lm_raw(b, (long)n); free(c); }
 }
 void *irix_memcpy(void *d, const void *s, size_t n) { return lm_move(d, s, n); }
 void *irix_memmove(void *d, const void *s, size_t n) { return lm_move(d, s, n); }
@@ -298,9 +342,56 @@ char *irix_strrchr(const char *p, int c)
 
 /* ---- errno --------------------------------------------------------------------------------------------------------- */
 int irix_errno;                                     /* the `errno` variable of code that was built without threads */
-#define SETERR() (irix_errno = errno)
-int *__oserror(void) { return &errno; }             /* threaded code asks for its address: glibc's own */
-int setoserror(int e) { errno = irix_errno = e; return e; }
+/* error numbers: the host's to IRIX's and back (the kernel's IRIX personality has the same table) */
+static const unsigned short e_map[] = {
+	/* 1..34 (EPERM..ERANGE) are the same on both */
+	[1] = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+	18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34,
+	[EDEADLK]	= 45,	[ENAMETOOLONG]	= 78,	[ENOLCK]	= 46,
+	[ENOSYS]	= 89,	[ENOTEMPTY]	= 93,	[ELOOP]		= 90,
+	[ENOMSG]	= 35,	[EIDRM]		= 36,	[ECHRNG]	= 37,
+	[EL2NSYNC]	= 38,	[EL3HLT]	= 39,	[EL3RST]	= 40,
+	[ELNRNG]	= 41,	[EUNATCH]	= 42,	[ENOCSI]	= 43,
+	[EL2HLT]	= 44,	[EBADE]		= 50,	[EBADR]		= 51,
+	[EXFULL]	= 52,	[ENOANO]	= 53,	[EBADRQC]	= 54,
+	[EBADSLT]	= 55,	[EBFONT]	= 57,	[ENOSTR]	= 60,
+	[ENODATA]	= 61,	[ETIME]		= 62,	[ENOSR]		= 63,
+	[ENONET]	= 64,	[ENOPKG]	= 65,	[EREMOTE]	= 66,
+	[ENOLINK]	= 67,	[EADV]		= 68,	[ESRMNT]	= 69,
+	[ECOMM]		= 70,	[EPROTO]	= 71,	[EMULTIHOP]	= 74,
+	[EDOTDOT]	= 22,	[EBADMSG]	= 77,	[EOVERFLOW]	= 79,
+	[ENOTUNIQ]	= 80,	[EBADFD]	= 81,	[EREMCHG]	= 82,
+	[ELIBACC]	= 83,	[ELIBBAD]	= 84,	[ELIBSCN]	= 85,
+	[ELIBMAX]	= 86,	[ELIBEXEC]	= 87,	[EILSEQ]	= 88,
+	[ERESTART]	= 91,	[ESTRPIPE]	= 92,	[EUSERS]	= 94,
+	[ENOTSOCK]	= 95,	[EDESTADDRREQ]	= 96,	[EMSGSIZE]	= 97,
+	[EPROTOTYPE]	= 98,	[ENOPROTOOPT]	= 99,	[EPROTONOSUPPORT] = 120,
+	[ESOCKTNOSUPPORT] = 121, [EOPNOTSUPP]	= 122,	[EPFNOSUPPORT]	= 123,
+	[EAFNOSUPPORT]	= 124,	[EADDRINUSE]	= 125,	[EADDRNOTAVAIL]	= 126,
+	[ENETDOWN]	= 127,	[ENETUNREACH]	= 128,	[ENETRESET]	= 129,
+	[ECONNABORTED]	= 130,	[ECONNRESET]	= 131,	[ENOBUFS]	= 132,
+	[EISCONN]	= 133,	[ENOTCONN]	= 134,	[ESHUTDOWN]	= 143,
+	[ETOOMANYREFS]	= 144,	[ETIMEDOUT]	= 145,	[ECONNREFUSED]	= 146,
+	[EHOSTDOWN]	= 147,	[EHOSTUNREACH]	= 148,	[EALREADY]	= 149,
+	[EINPROGRESS]	= 150,	[ESTALE]	= 151,	[EUCLEAN]	= 135,
+	[ENOTNAM]	= 137,	[ENAVAIL]	= 138,	[EISNAM]	= 139,
+	[EREMOTEIO]	= 140,	[EDQUOT]	= 1133,	[ENOMEDIUM]	= 19,
+	[EMEDIUMTYPE]	= 19,	[ECANCELED]	= 158,
+	/* ENOKEY..EKEYREJECTED, EOWNERDEAD, ENOTRECOVERABLE: no IRIX value, EINVAL */
+};
+static int e_irix(int h) { return h > 0 && h < (int)(sizeof e_map / sizeof *e_map) && e_map[h] ? e_map[h] : h > 34 ? 22 : h; }
+static int e_host(int i)
+{
+    int h;
+    if (i <= 34) return i;
+    for (h = 35; h < (int)(sizeof e_map / sizeof *e_map); h++) if (e_map[h] == i) return h;
+    return i;
+}
+/* After a host call: hand an error on, once.  The program may have set its errno to 0 and look at it after a success. */
+#define SETERR() do { if (errno) { irix_errno = e_irix(errno); errno = 0; } } while (0)
+void irix_seterr(void) { SETERR(); }
+int *__oserror(void) { return &irix_errno; }        /* threaded code asks for its address */
+int setoserror(int e) { irix_errno = e; errno = 0; return e; }
 int oserror(void) { return errno; }
 
 /* ---- ctype: __libc_attr._ctype_tbl->_class[c + 1], then the lower and upper tables ---------------------------------- */
@@ -415,7 +506,7 @@ char *irix_fgets(char *b, int n, struct ifile *f) { FILE *h = host_of(f); char *
 int irix_fputs(const char *s, struct ifile *f) { FILE *h = host_of(f); int r = fputs(s, h); sync_flags(f, h); return r; }
 int irix_fflush(struct ifile *f) { FILE *h; int r; if (!f) return fflush(0); h = host_of(f); r = fflush(h); sync_flags(f, h); return r; }
 size_t irix_fread(void *b, size_t sz, size_t n, struct ifile *f) { FILE *h = host_of(f); size_t r = fread(b, sz, n, h); sync_flags(f, h); lm_raw(b, (long)(r * sz)); return r; }
-size_t irix_fwrite(const void *b, size_t sz, size_t n, struct ifile *f) { FILE *h = host_of(f); size_t r = fwrite(b, sz, n, h); sync_flags(f, h); return r; }
+size_t irix_fwrite(const void *b, size_t sz, size_t n, struct ifile *f) { FILE *h = host_of(f); void *c; size_t r = fwrite(lm_wire(b, sz * n, &c), sz, n, h); free(c); sync_flags(f, h); return r; }
 int irix_fseek(struct ifile *f, long off, int wh) { FILE *h = host_of(f); int r = fseek(h, off, wh); sync_flags(f, h); return r; }
 long irix_ftell(struct ifile *f) { return ftell(host_of(f)); }
 void irix_rewind(struct ifile *f) { FILE *h = host_of(f); rewind(h); sync_flags(f, h); }
@@ -514,11 +605,102 @@ int irix_fscanf(struct ifile *f, const char *fmt, ...)
     sync_flags(f, h);
     return r;
 }
-void irix_perror(const char *s) { errno = irix_errno ? irix_errno : errno; perror(s); }
+void irix_perror(const char *s) { SETERR(); errno = e_host(irix_errno); perror(s); errno = 0; }
+char *irix_strerror(int e) { return strerror(e_host(e)); }
 
 /* ---- calls after which the program looks at the errno variable ----------------------------------------------------------- */
 long irix_read(int fd, void *b, size_t n) { long r = read(fd, b, n); SETERR(); lm_raw(b, r); return r; }
-long irix_write(int fd, const void *b, size_t n) { long r = write(fd, b, n); SETERR(); return r; }
+long irix_write(int fd, const void *b, size_t n) { void *c; long r = write(fd, lm_wire(b, n, &c), n); SETERR(); free(c); return r; }
+#if ILP32
+typedef uint32_t ioff_t;                    /* off_t arguments arrive as the low word, off64_t ones whole */
+#else
+typedef int64_t ioff_t;
+#endif
+long irix_pread(int fd, void *b, size_t n, ioff_t o) { long r = pread64(fd, b, n, o); SETERR(); lm_raw(b, r); return r; }
+long irix_pwrite(int fd, const void *b, size_t n, ioff_t o) { void *c; long r = pwrite64(fd, lm_wire(b, n, &c), n, o); SETERR(); free(c); return r; }
+long irix_pread64(int fd, void *b, size_t n, int64_t o) { long r = pread64(fd, b, n, o); SETERR(); lm_raw(b, r); return r; }
+long irix_pwrite64(int fd, const void *b, size_t n, int64_t o) { void *c; long r = pwrite64(fd, lm_wire(b, n, &c), n, o); SETERR(); free(c); return r; }
+#include <sys/uio.h>
+long irix_readv(int fd, const struct iovec *v, int n)
+{
+    long all = 0, r;
+    int k;
+    lift_tag t;
+    for (k = 0; k < n; k++) {
+        size_t len = LDP(&v[k].iov_len, &t);
+        r = irix_read(fd, (void *)(uintptr_t)LDP(&v[k].iov_base, &t), len);
+        if (r < 0) return all ? all : r;
+        all += r;
+        if ((size_t)r < len) break;
+    }
+    return all;
+}
+long irix_writev(int fd, const struct iovec *v, int n)                /* one write: it may be a message */
+{
+    size_t all = 0, o = 0;
+    int k;
+    lift_tag t;
+    char *b;
+    long r;
+    for (k = 0; k < n; k++) all += LDP(&v[k].iov_len, &t);
+    if (!(b = malloc(all + 1))) return -1;
+    for (k = 0; k < n; k++) {
+        void *c;
+        size_t len = LDP(&v[k].iov_len, &t);
+        memcpy(b + o, lm_wire((void *)(uintptr_t)LDP(&v[k].iov_base, &t), len, &c), len);
+        free(c);
+        o += len;
+    }
+    r = write(fd, b, all);
+    SETERR();
+    free(b);
+    return r;
+}
+
+/* ---- mapped files: the bytes of the file.  In N32 below 2 GB, like all addresses of an IRIX process (see n32_rebase.py) */
+static struct { char *p; size_t n; } shared_map[64];                  /* writable shared mappings: put back as bytes */
+void *irix_mmap64(void *a, size_t n, int prot, int fl, int fd, int64_t off)
+{
+    static uintptr_t next = 0x68000000;
+    int h = fl & 0x13, k;                                             /* SHARED, PRIVATE and FIXED agree; the rest is advice */
+    size_t room = (n + 0xfff) & ~(size_t)0xfff;
+    struct stat st;
+    int file = fd >= 0 && !fstat(fd, &st) && !(S_ISCHR(st.st_mode) && st.st_rdev == makedev(1, 5));      /* /dev/zero */
+    char *p;
+    if (fd < 0) h |= MAP_ANONYMOUS;
+    if (ILP32 && !a && room < 0x10000000) {
+        if (next + room > 0x7e000000) next = 0x68000000;
+        a = (void *)next;
+    }
+    p = mmap64(a, n, prot & 7, h, fd, off);
+    SETERR();
+    if (p == MAP_FAILED) return p;
+    if (ILP32 && (uintptr_t)p == next) next += room + 0x1000;
+    sh_clear(p, room);
+    if (file) memset(&SH(p), ST_BYTES, room / 8);
+    if (file && (fl & 1) && (prot & 2))
+        for (k = 0; k < 64; k++) if (!shared_map[k].p) { shared_map[k].p = p; shared_map[k].n = n; break; }
+    return p;
+}
+void *irix_mmap(void *a, size_t n, int prot, int fl, int fd, ioff_t off) { return irix_mmap64(a, n, prot, fl, fd, off); }
+int irix_msync(void *a, size_t n, int f)                              /* MS_ASYNC 1, INVALIDATE 2 agree; MS_SYNC is 0 or 4 */
+{
+    int k, r;
+    for (k = 0; k < 64; k++) if (shared_map[k].p) lm_tobytes(shared_map[k].p, shared_map[k].n);
+    r = msync(a, n, f & 1 ? MS_ASYNC : MS_SYNC);
+    SETERR();
+    return r;
+}
+int irix_munmap(void *a, size_t n)
+{
+    int k, r;
+    for (k = 0; k < 64; k++)
+        if (shared_map[k].p && (char *)a <= shared_map[k].p && shared_map[k].p < (char *)a + n) { lm_tobytes(shared_map[k].p, shared_map[k].n); shared_map[k].p = 0; }
+    r = munmap(a, n);
+    SETERR();
+    if (!r) sh_clear(a, n);
+    return r;
+}
 int irix_close(int fd) { int r = close(fd); SETERR(); return r; }
 int irix_access(const char *p, int m) { int r = access(p, m); SETERR(); return r; }
 int irix_unlink(const char *p) { int r = unlink(p); SETERR(); return r; }
@@ -962,7 +1144,7 @@ int _daemonize(int flags, int fd1, int fd2, int fd3) { (void)flags; (void)fd1; (
 /* (under irix_ names: the host libc still carries symbols of the plain names) */
 char *irix_sys_errlist[152];
 int irix_sys_nerr = 152;
-static void __attribute__((constructor)) errlist_init(void) { int i; for (i = 0; i < 152; i++) irix_sys_errlist[i] = strdup(strerror(i)); }
+static void __attribute__((constructor)) errlist_init(void) { int i; for (i = 0; i < 152; i++) irix_sys_errlist[i] = strdup(strerror(e_host(i))); }
 /* IRIX system calls that the kernel provides (irix-on-gentoo, numbers in irix_syscalls.h).  Until the running kernel
  * has one it fails with ENOSYS; IRIX_KTRACE=1 in the environment reports each such call once.  The hardware
  * inventory (getinvent, scaninvent) is IRIX's own libc source on top of syssgi (../irixsrc). */
@@ -976,13 +1158,14 @@ static long kcall(int nr, const char *name, long a, long b, long c, long d, long
         unsigned bit = 1u << (nr - IRIX_NR_syssgi);
         if (!(said & bit)) { said |= bit; fprintf(stderr, "libc.so.1: %s(%ld, ...): the kernel has no IRIX %s yet\n", name, a, name); }
     }
+    SETERR();
     return r;
 }
 long syssgi(long a, long b, long c, long d, long e, long f) { return kcall(IRIX_NR_syssgi, "syssgi", a, b, c, d, e, f); }
 long _syssgi(long a, long b, long c, long d, long e, long f) __attribute__((alias("syssgi")));
 long sysmp(long a, long b, long c, long d, long e, long f) { return kcall(IRIX_NR_sysmp, "sysmp", a, b, c, d, e, f); }
 long schedctl(long a, long b, long c, long d, long e, long f) { return kcall(IRIX_NR_schedctl, "schedctl", a, b, c, d, e, f); }
-long prctl(long a, long b, long c, long d, long e, long f) { return kcall(IRIX_NR_prctl, "prctl", a, b, c, d, e, f); }
+/* prctl: irixlibc_calls.inc */
 long sysctl(long a, long b, long c, long d) { (void)a; (void)b; (void)c; (void)d; errno = ENOSYS; return -1; }
 
 /* getdtablehi: one more than the highest open descriptor; mkdirp (libgen): mkdir with the missing parents */
@@ -1241,3 +1424,4 @@ int irix_killpg(int pg, int i) { return killpg(pg, sig_host(i)); }
 
 #include "irixlibc_term.inc"
 #include "irixlibc_sys.inc"
+#include "irixlibc_calls.inc"
