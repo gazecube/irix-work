@@ -3,6 +3,7 @@
 # Results go to t/rig.  Everything is started with the network guard, in a sandbox whose home is the copy.
 W=${WM:-/home/nekron/opt/claude-work/n32/smoke/bin/usr_bin_X11_4Dwm}
 B=/home/nekron/opt/claude-work/n32/smoke/bin
+unset XENVIRONMENT XFILESEARCHPATH XUSERFILESEARCHPATH XAPPLRESDIR      # whatever started me may have set these (Netscape does)
 exec bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --bind /tmp/.X11-unix /tmp/.X11-unix --bind "${H:-/home/nekron/opt/claude-work/n32/t/wmhome}" /home/nekron \
  --ro-bind /home/nekron/opt/claude-work/n32 /home/nekron/opt/claude-work/n32 --ro-bind /home/nekron/Projects/irix-work /home/nekron/Projects/irix-work --bind /home/nekron/opt/claude-work/n32/t/rig /home/nekron/rig \
  --ro-bind-try /home/nekron/opt/claude-work/n32/smoke/bin/var_www_cgi_bin_ghinv_ghinvMain /var/www/cgi-bin/ghinv/ghinvMain --ro-bind-try /home/nekron/opt/claude-work/n32/smoke/bin/var_www_cgi_bin_ghinv_memdetail /var/www/cgi-bin/ghinv/memdetail \
