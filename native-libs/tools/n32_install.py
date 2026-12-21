@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Install lifted (native i386) IRIX programs at their original paths.
 
-    n32_install.py [--root DIR] [--apply] NAME...     install these programs ("all": every one there is)
+    n32_install.py [--root DIR] [--apply] NAME...     install these programs ("all": every one there is;
+                                                      "menu": SGI's own Toolchest menu)
     n32_install.py [--root DIR] [--apply] --undo      put back what was there before
 
 Without --apply it only says what it would do.
@@ -56,6 +57,9 @@ PROGS = {
     'telldesktop': '/usr/lib/desktop/telldesktop',
 }
 WITH = {'sysmgr': ['ghinvMain', 'memdetail', 'gfxinfo']}
+# "menu": SGI's own Toolchest menu and what it starts that was never installed; files as they are, and links
+MENU = ['/usr/lib/X11/system.chestrc', '/usr/lib/X11/system.4Dwmrc', '/usr/sbin/winterm', '/usr/sbin/startconsole', '/usr/lib/desktop/togglexhost']
+LINKS = {'/usr/sbin/ipanel': '../../usr/sysadm/bin/ipanel', '/usr/sbin/SoftwareManager': 'swmgr', '/usr/bin/X11/xset': '../xset'}
 BY_NAME = {
     'libwioutil.so.1': ['libfile.so.1', 'libhttp.so.1', 'libftp.so.1'],
     'libifl.so': ['libifl%s.so' % f for f in ('GIF', 'JFIF', 'PNG', 'SGI', 'TIFF', 'XBM', 'XPM', 'BMP', 'PPM')],
@@ -179,6 +183,22 @@ def install(ins, names):
                 os.rename(ins.at(MANIFEST) + '.new', ins.at(MANIFEST))
 
 
+def menu(ins):
+    for p in MENU:
+        if os.path.lexists(ins.at(p)) and p not in ins.ours:
+            ins.move(p, p + '_old')
+        ins.makedirs(os.path.dirname(p))
+        ins.write(p, open(TREE + p, 'rb').read(), 0o644 if p.startswith('/usr/lib/X11') else 0o755)
+    for p, to in LINKS.items():
+        if os.path.lexists(ins.at(p)):
+            continue
+        print('  link     %s -> %s' % (p, to))
+        ins.journal(['new', p])
+        if ins.apply:
+            ins.makedirs(os.path.dirname(p))
+            os.symlink(to, ins.at(p))
+
+
 def undo(ins):
     try:
         steps = [json.loads(l) for l in open(ins.at(JOURNAL))]
@@ -223,7 +243,11 @@ def main():
     if back:
         undo(ins)
     else:
-        install(ins, names)
+        if 'menu' in names:
+            menu(ins)
+            names.remove('menu')
+        if names:
+            install(ins, names)
     print('done.' if apply else 'nothing changed; add --apply to do it.')
 
 
