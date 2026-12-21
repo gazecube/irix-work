@@ -580,6 +580,7 @@ class Lifter:
     def goto(self, t):
         if self.addr <= t < self.end:
             self.labels.add(t)
+            self.arrive[t].append(self.symreg.get(25))
             return 'goto L_%x;' % t
         if t in self.img.fstart:
             return self.tail(self.img.direct(t), wide=True)
@@ -1104,13 +1105,18 @@ class Lifter:
                 self.fixed[reg] = (v['value'], True)
         self.defs = defs
         self.labels = set(img.inner.get(self.addr, ()))
+        self.sources = defaultdict(int)       # label -> branches that go there
+        self.arrive = defaultdict(list)       # label -> what $t9 was known to hold at each of them so far
+        dead = False                          # the instruction before went elsewhere for good
         for k, i in enumerate(insns):
             if is_control(i) and k + 1 >= len(insns):
                 raise Unsupported('control transfer without delay slot')
             if is_branch(i) and self.addr <= btarget(i) < self.end:
                 self.labels.add(btarget(i))
+                self.sources[btarget(i)] += 1
             if i.op == 2 and self.addr <= jtarget(i) < self.end:
                 self.labels.add(jtarget(i))
+                self.sources[jtarget(i)] += 1
         body = []
         k = 0
         # PIC entry convention: $t9 holds the function's own address, from which a function without a frame
@@ -1130,8 +1136,14 @@ class Lifter:
                                 self.fixed[reg] = self.const[reg]
                             if reg in self.symreg:
                                 self.fixedsym[reg] = self.symreg[reg]
+                # Which imported function $t9 holds survives where every way in agrees on it: the compiler loads it on
+                # both sides of a branch and calls behind it (atof in libwebviewer, whose result was dropped).
+                ways = self.arrive[i.addr] + ([] if dead else [self.symreg.get(25)])
+                known = i.addr not in img.inner.get(self.addr, ()) and len(self.arrive[i.addr]) == self.sources[i.addr] and \
+                    len(set(ways)) == 1 and ways[0]
+                dead = False
                 self.const = {}
-                self.symreg = {}
+                self.symreg = {25: known} if known else {}
                 self.shifted = {}
                 self.rowbase = {}
                 body.append('L_%x:;' % i.addr)
@@ -1144,7 +1156,7 @@ class Lifter:
             d = insns[k + 1]
             if is_control(d):
                 raise Unsupported('control transfer in a delay slot')
-            saved = dict(self.const)
+            saved, savedsym = dict(self.const), dict(self.symreg)
             if is_branch(i):
                 c = self.cond(i)
                 always = i.op in (0x04, 0x14) and i.rs == i.rt
@@ -1152,9 +1164,10 @@ class Lifter:
                 g = self.goto(btarget(i))
                 if always:
                     body.append('    %s %s' % (ds, g))
+                    dead = True
                 elif is_likely(i):
                     body.append('    if (%s) { %s %s }' % (c, ds, g))
-                    self.const = saved             # the delay slot did not run on the fall-through path
+                    self.const, self.symreg = saved, savedsym      # the delay slot did not run on the fall-through path
                 else:
                     body.append('    { int c_ = %s; %s if (c_) %s }' % (c, ds, g))
             elif is_bal(i):
@@ -1183,6 +1196,7 @@ class Lifter:
                 self.symreg = {}
             elif i.op == 0 and i.fn == 8:        # jr
                 ds = self.stmt(d) or ''
+                dead = True
                 if i.rs == 31:
                     body.append('    %s %s' % (ds, self.ret()))
                 else:
@@ -1201,6 +1215,7 @@ class Lifter:
             else:                                # j
                 ds = self.stmt(d) or ''
                 body.append('    %s %s' % (ds, self.goto(jtarget(i))))
+                dead = True
             k += 2
             if d.addr in self.labels:            # something branches to the delay slot itself
                 self.const = {}

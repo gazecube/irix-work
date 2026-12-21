@@ -6,4 +6,4 @@ B=/home/nekron/opt/claude-work/n32/smoke/bin
 exec bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --bind /tmp/.X11-unix /tmp/.X11-unix --bind "${H:-/home/nekron/opt/claude-work/n32/t/wmhome}" /home/nekron \
  --ro-bind /home/nekron/opt/claude-work/n32 /home/nekron/opt/claude-work/n32 --ro-bind /home/nekron/Projects/irix-work /home/nekron/Projects/irix-work --bind /home/nekron/opt/claude-work/n32/t/rig /home/nekron/rig \
  --chdir /home/nekron --unshare-pid --die-with-parent --setenv HOME /home/nekron --setenv DISPLAY "${D:-:99}" --setenv WM "$W" --setenv B "$B" --setenv O /home/nekron/Projects/irix-work/build-irix-re/recomp/root/usr --setenv G "/home/nekron/opt/claude-work/n32/netguard32.so /home/nekron/opt/claude-work/n32/segv32.so" \
- python3 "$1"
+ python3 "$@"
