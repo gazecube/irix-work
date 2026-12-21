@@ -189,11 +189,15 @@ class Image:
         self.tlo = min(s['addr'] for s in self.text)
         self.thi = max(s['addr'] + s['size'] for s in self.text)
         data = [s for s in e.allocated() if s['addr'] >= self.thi]
+        if not data:                          # a few libraries were laid out with the data segment below the text
+            names = ('.rodata', '.data', '.sdata', '.lit4', '.lit8', '.got', '.srdata', '.sbss', '.bss')
+            data = [s for s in e.allocated() if s['addr'] < self.tlo and s['name'] in names]
         self.data_lo = min(s['addr'] for s in data)
         self.hi = max(s['addr'] + s['size'] for s in data)
         self.datasecs = data
         self.got_lo = e.pltgot
         self.got_hi = e.pltgot + PW * (e.local_gotno + e.symtabno - e.gotsym)
+        self.formed = set()                   # data addresses that the code forms
         self.width = defaultdict(set)         # link-time data address -> access widths seen in the code
         self.arrays = defaultdict(set)        # (address of a field in row 0, row size) -> access widths
         self.rel = {}                         # offset -> symbol index, for the 64-bit pointer words
@@ -354,6 +358,7 @@ class Image:
         # page entry inside the code then still reaches the data after it when an offset is added at run time, and
         # a code address formed that way is translated when it is called (XL).
         if self.tlo - 0x10000 <= a < self.hi + 0x10000:
+            self.formed.add(a)
             return ADDR % ('(IMG + %d)' % (a - self.data_lo))
         return '0x%xull' % a
 
@@ -761,6 +766,9 @@ class Lifter:
             k = self.K(rs)
             if rs == 29:
                 return self.sp_addr(i)
+            if PW == 4 and k and k[1]:                  # N32: this is how addresses are built
+                v = (k[0] + i.imm) & 0xffffffff
+                return W(rt, self.img.addr_c(v), (v, True))
             return W(rt, S32('(uint32_t)%s + %d' % (R(rs), i.imm)), ((k[0] + i.imm) & 0xffffffffffffffff, False) if k and not k[1] else None)
         if op in (0x18, 0x19):
             if rs == 29:
@@ -785,6 +793,8 @@ class Lifter:
             return self.bitop(i, W(rt, '%s ^ 0x%xull' % (R(rs), i.immu)))
         if op == 0x0f:
             v = (i.immu << 16)
+            if self.lui_address(i, v):
+                return W(rt, ADDR % ('(IMG + %d)' % (v - self.img.data_lo)), (v, True))
             if v & 0x80000000:
                 v |= 0xffffffff00000000
             return W(rt, '0x%xull' % v, (v, False))
@@ -843,6 +853,25 @@ class Lifter:
             st = st.replace(' t%d = 0;' % i.rt, '')
         return st
 
+    def lui_address(self, i, v):
+        """lui of a program that is not position-independent: the upper half of an absolute address?  The first use
+        of the register tells: an address is completed by addiu or a load or store offset (or by adding an index
+        first), an integer constant by ori or by nothing."""
+        img = self.img
+        if img.elf.etype != 2 or not img.tlo - 0x8000 <= v < img.hi + 0x8000:
+            return False
+        inside = lambda a: img.tlo <= a < img.hi
+        for j in self.insns[(i.addr - self.addr) // 4 + 1:]:
+            if (j.op in self.LD or j.op in self.ST or j.op in (0x08, 0x09, 0x31, 0x35, 0x39, 0x3d)) and j.rs == i.rt:
+                return inside(v + j.imm)
+            if j.op == 0 and j.fn in (0x21, 0x2d) and i.rt in (j.rs, j.rt):
+                return v != 0x10000000 or img.data_lo < 0x10010000
+            if i.rt in (j.rs, j.rt) and (j.op == 0 or j.op in self.ST or j.op in BR or j.op == 0x0d):
+                return False
+            if (j.op == 0 and j.rd == i.rt) or (j.op in self.LD or 0x08 <= j.op <= 0x0f) and j.rt == i.rt:
+                return False
+        return False
+
     def sp_addr(self, i):
         if i.rt == 29:
             if i.imm == -self.frame or (i.imm == self.frame and not self.dyn):
@@ -852,7 +881,7 @@ class Lifter:
             raise Unsupported('write to sp')
         if self.dyn:
             return self.W(i.rt, 'r29 + %d' % i.imm)
-        if 0 <= i.imm <= self.fsize:
+        if -64 <= i.imm <= self.fsize:           # (just below the frame: a pointer one element before an array)
             return self.W(i.rt, ADDR % ('(frame + %d)' % i.imm))
         raise Unsupported('address of an incoming slot')
 
@@ -974,7 +1003,7 @@ class Lifter:
         homes = {i.rt for i in insns if i.op == 0x3f and i.rs == 29 and 5 <= i.rt <= 11 and i.imm == F - 8 * (12 - i.rt)}
         # ... and so does one that takes the address of the end of its frame (a frame pointer, alloca)
         beyond = any(i.op in (0x19, 0x09) and i.rs == 29 and i.rt != 29 and i.imm >= F for i in insns)
-        self.va = F > 0 and ({10, 11} <= homes or beyond)
+        self.va = beyond or F > 0 and {10, 11} <= homes
         # the stack pointer moves while the function runs (alloca, or a frame pointer restored into it): then it
         # is a real variable, and the frame sits above a reserve that the function may grow into
         def moves_sp(i):
@@ -1210,6 +1239,7 @@ def swap_data(img):
             if not img.width.get(a) or a == a0:
                 img.width[a] |= ws
             a += row
+    targets = {e.ptr(a) for a in img.rel} | img.formed
     for s in img.datasecs:
         if s['type'] == 8:
             continue
@@ -1217,6 +1247,16 @@ def swap_data(img):
         n = len(b)
         strs = nm_swap.string_mask(b, aligned_start=True) if s['name'] in ('.data', '.rodata', '.srdata', '.sdata') else bytearray(n)
         base = s['addr']
+        # A short string right behind a number ("3" after 0000000f) looks like another number.  When a pointer or the
+        # code refers to its first byte, and nothing loads it as a number, it is a string.
+        for a in targets:
+            i = a - base
+            if 0 <= i < n and not strs[i] and not img.width.get(a) and a not in img.typed and (a - a % 8) not in img.covered:
+                j = i
+                while j < n and (0x20 <= b[j] < 0x7f or b[j] in (9, 10, 13)):
+                    j += 1
+                if i < j < n and b[j] == 0 and (j - i >= 2 or b[i + 1:(i | 3) + 1].count(0) == (i | 3) - i):
+                    strs[i:j + 1] = b'\1' * (j + 1 - i)
         i = 0
         while i < n:
             a = base + i
@@ -1355,7 +1395,13 @@ def main():
     bodies, failed = [], []
     for addr, size in img.funcs:
         try:
-            bodies.append(Lifter(img, addr, size).lift())
+            lf = Lifter(img, addr, size)
+            body = lf.lift()
+            if not lf.fp and re.search(r'\bf\[\d', body):   # no FP instruction, but it calls or returns through FP registers
+                lf = Lifter(img, addr, size)
+                lf.fp = True
+                body = lf.lift()
+            bodies.append(body)
         except Unsupported as ex:
             failed.append((img.fstart[addr], str(ex)))
             bodies.append(PROTO % img.fstart[addr] + ' { abort(); } /* %s */' % ex)
@@ -1425,7 +1471,7 @@ def main():
                 w.write('uint64_t n_%08x(%s) { return %s(%s); }\n' % (a, ', '.join(ps), img.fstart[a], ', '.join(vs)))
         for s in e.dynsyms:
             if s['name'] not in ('_init', '_fini') and s['name'] and s['shndx'] and s['type'] == 2 and s['value'] in img.fstart and re.fullmatch(r'[A-Za-z_$][\w$]*', s['name']):
-                w.write('extern __typeof(%s) %s __attribute__((alias("%s")));\n' % (img.entry(s['value']), s['name'], img.entry(s['value'])))
+                w.write('extern __typeof(%s) ex_%s __asm__("%s") __attribute__((alias("%s")));\n' % (img.entry(s['value']), s['name'], s['name'], img.entry(s['value'])))
                 if PW == 4:
                     w.write('extern __typeof(%s) lw_%s __attribute__((alias("%s")));\n' % (img.fstart[s['value']], s['name'], img.fstart[s['value']]))
         ini, fin = e.dyn.get(12), e.dyn.get(13)
