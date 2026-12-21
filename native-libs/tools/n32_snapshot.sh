@@ -4,7 +4,7 @@
 cd /home/nekron/opt/claude-work/n32 || exit 1
 rm -rf /home/nekron/opt/claude-work/n32/live.new
 mkdir -p live.new/bin live.new/lib
-for p in usr_sbin_xwsh:xwsh usr_sbin_fm:fm usr_bin_X11_4Dwm:4Dwm usr_bin_X11_toolchest:toolchest usr_bin_X11_xconfirm:xconfirm usr_sbin_desktop:desktop usr_sbin_background:background usr_sbin_windows:windows usr_sbin_iconcatalog:iconcatalog usr_sbin_ov:ov usr_bin_X11_tellwm:tellwm usr_sbin_soundscheme:soundscheme usr_sysadm_bin_sysmgr:sysmgr; do
+for p in usr_sbin_xwsh:xwsh usr_sbin_fm:fm usr_bin_X11_4Dwm:4Dwm usr_bin_X11_toolchest:toolchest usr_bin_X11_xconfirm:xconfirm usr_sbin_desktop:desktop usr_sbin_background:background usr_sbin_windows:windows usr_sbin_iconcatalog:iconcatalog usr_sbin_ov:ov usr_bin_X11_tellwm:tellwm usr_sbin_soundscheme:soundscheme usr_sysadm_bin_sysmgr:sysmgr var_www_cgi_bin_ghinv_ghinvMain:ghinvMain var_www_cgi_bin_ghinv_memdetail:memdetail usr_bin_X11_reaper:reaper usr_bin_X11_wait4wm:wait4wm usr_sbin_bgicons:bgicons usr_sbin_FLtoPopDB:FLtoPopDB usr_sbin_genDeviceIcons:genDeviceIcons usr_sbin_setAudioDevice:setAudioDevice usr_lib_desktop_fmserv:fmserv usr_lib_desktop_makeIconVisuals:makeIconVisuals usr_lib_desktop_preallocColors:preallocColors usr_lib_desktop_telldesktop:telldesktop; do
 	cp "smoke/bin/${p%%:*}" "live.new/bin/${p##*:}" || exit 1
 done
 for f in $(for b in live.new/bin/* smoke/out/libifl[A-Z]*.so; do ldd "$b" 2>/dev/null; done | awk '/claude-work/{print $3}' | sort -u); do cp -L "$f" live.new/lib/ || exit 1; done
