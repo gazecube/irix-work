@@ -1,0 +1,27 @@
+import sys; sys.path.insert(0,'/home/nekron/opt/claude-work/n32/t')
+from drv import *
+B=os.environ['B']; tag=os.path.basename(os.environ['WM'])
+wm=run(os.environ['WM'],'-xrm','*SG_UseBackgrounds: True','-xrm','*freezeOnConfig: false',log='wm-'+tag); time.sleep(2.5)
+c=[run(B+'/usr_bin_X11_xclock','-title','clk','-geometry','200x200+900+100'),run(B+'/usr_sbin_xwsh','-title','term','-geometry','80x24+200+200')]; time.sleep(2)
+t=win('term'); k=win('clk'); T_('both windows managed',bool(t and k) and state(t)=='Normal' and state(k)=='Normal')
+x,y,w,h,_=geo(t); shot(tag+'-1'); print('     term at',x,y,w,h)
+drag(x+200,y-14,x+300,y+66); a=geo(t); T_('move by the title bar',(a[0]-x,a[1]-y)==(100,80),str((a[0]-x,a[1]-y)))
+x,y,w,h,_=a; drag(x+w+2,y+h+2,x+w+82,y+h+82); a=geo(t); T_('resize at the corner',a[2]>w+40 and a[3]>h+40,'%dx%d -> %dx%d'%(w,h,a[2],a[3]))
+x,y,w,h,_=a; drag(x+w//2,y-14,x+w//2-37,y-14+25,b=2); a=geo(t); print('     middle button on the title: moved',(a[0]-x,a[1]-y))
+x,y,w,h,_=a; click(x+w-10,y-14,t=1); a2=geo(t); T_('maximise',a2[2]>1200,'%dx%d'%a2[2:4]); shot(tag+'-2')
+x2,y2,w2,h2,_=a2; click(x2+w2-10,y2-14,t=1); a3=geo(t); T_('and back',a3[:4]==(x,y,w,h),str(a3[:4]))
+click(x+w-34,y-14,t=1); T_('minimise',state(t)=='Iconic',str(state(t))); shot(tag+'-3')
+ic=[m for m in re.finditer(r'(0x\w+) .*?(\d+)x(\d+)\+-?\d+\+-?\d+\s+\+(-?\d+)\+(-?\d+)',sh('xwininfo','-root','-children')) if 60<int(m[2])<130 and 60<int(m[3])<130 and 'IsViewable' in sh('xwininfo','-id',m[1])]
+print('     icon windows',[m.groups()[1:] for m in ic])
+if ic:
+    m=ic[-1]; click(int(m[4])+int(m[2])//2,int(m[5])+int(m[3])//2,n=2,t=1); T_('restore from the icon',state(t)=='Normal',str(state(t)))
+mv(x+10,y-14); bt(1,1,.6); o=overlay(); T_('window menu opens',len(o)>0,str(o)); bt(1,0,.4); key('Escape'); T_('and closes',not overlay(),str(overlay()))
+mv(1300,700); bt(3,1,.7); o=overlay(); T_('root menu opens',len(o)>0,str(o)); bt(3,0,.5); key('Escape'); T_('and closes',not overlay(),str(overlay()))
+gk=geo(k); click(gk[0]+100,gk[1]-14); 
+stack=[m[1] for m in re.finditer(r'(0x\w+) "(?:term|clk)"',tree())]; T_('click raises',stack and stack[0]==k,str(stack))
+click(x+100,y-14); stack=[m[1] for m in re.finditer(r'(0x\w+) "(?:term|clk)"',tree())]; T_('and the other again',stack and stack[0]==t)
+mv(gk[0]+50,gk[1]+50,.4); shot(tag+'-4')
+T_('4Dwm still running',wm.poll() is None,str(wm.poll()))
+for p in c: p.terminate()
+time.sleep(1); T_('frames go with their windows',win('term') is None and win('clk') is None); T_('4Dwm still running at the end',wm.poll() is None,str(wm.poll()))
+wm.terminate(); print(tag,'problems:',bad if False else __import__('drv').bad)

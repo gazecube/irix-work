@@ -57,6 +57,7 @@ uint8_t *lift_sh_base;                              /* 512 MB of lazily allocate
 #define LDP(p, t) LD8((uintptr_t)(p), t)
 #endif
 
+static void sh_ready_set(void);
 __attribute__((constructor(101))) static void shadow_init(void)
 {
 #if ILP32
@@ -73,11 +74,27 @@ __attribute__((constructor(101))) static void shadow_init(void)
         fprintf(stderr, "libc.so.1: cannot map the width shadow at %p\n", (void *)SH_BASE);
         abort();
     }
+    sh_ready_set();
 }
 static void sh_clear(const void *p, size_t n)
 {
     if (p && n) memset(&SH(p), 0, ((uintptr_t)p + n + 7) / 8 - (uintptr_t)p / 8);
 }
+
+/* The allocator of the whole process, native libraries included: a block starts without marks.  Xlib frees and reuses
+ * memory that lifted code wrote; a window title in a block that held numbers was read as numbers ("looTsehc"). */
+extern void *__libc_malloc(size_t), *__libc_calloc(size_t, size_t), *__libc_realloc(void *, size_t), *__libc_memalign(size_t, size_t);
+extern void __libc_free(void *);
+static int sh_ready;                                /* the shadow is mapped (shadow_init) */
+static void sh_ready_set(void) { sh_ready = 1; }
+static void *unmarked(void *p) { if (p && sh_ready) sh_clear(p, malloc_usable_size(p)); return p; }
+void *malloc(size_t n) { return unmarked(__libc_malloc(n)); }
+void *calloc(size_t a, size_t b) { return unmarked(__libc_calloc(a, b)); }
+void *realloc(void *p, size_t n) { return unmarked(__libc_realloc(p, n)); }
+void *memalign(size_t a, size_t n) { return unmarked(__libc_memalign(a, n)); }
+void *aligned_alloc(size_t a, size_t n) { return unmarked(__libc_memalign(a, n)); }
+int posix_memalign(void **o, size_t a, size_t n) { void *p = unmarked(__libc_memalign(a, n)); if (!p) return ENOMEM; *o = p; return 0; }
+void free(void *p) { __libc_free(p); }
 
 /* memory handed out to lifted code starts unmarked, and marks do not outlive the block */
 void *irix_malloc(size_t n) { void *p = malloc(n); if (p) sh_clear(p, malloc_usable_size(p)); return p; }
@@ -238,7 +255,22 @@ static const void *lm_wire(const void *b, size_t n, void **copy)
     uint8_t *c;
     *copy = 0;
     if (!b || lm_isbytes(b, n) || !(c = malloc(n))) return b;
-    for (k = 0; k < n; k++) c[k] = LD1((uintptr_t)b + k);
+    for (k = 0; k < n; ) {
+        uintptr_t a = (uintptr_t)b + k;
+        if (!(a & 7) && k + 8 <= n) {
+            uint8_t s = SH(a);
+            uint64_t v = LM64(a);
+            if ((s & 0x0f) == ST_Q) v = __builtin_bswap64(v);
+            else if (s == (ST_W | ST_W << 2)) v = __builtin_bswap64(v << 32 | v >> 32);
+            else if (s && s != ST_BYTES) goto bytes;
+            memcpy(c + k, &v, 8);
+            k += 8;
+            continue;
+        }
+    bytes:
+        c[k] = LD1(a);
+        k++;
+    }
     return *copy = c;
 }
 static void lm_tobytes(void *b, size_t n)                             /* the same in place, for a shared file mapping */
@@ -1425,3 +1457,4 @@ int irix_killpg(int pg, int i) { return killpg(pg, sig_host(i)); }
 #include "irixlibc_term.inc"
 #include "irixlibc_sys.inc"
 #include "irixlibc_calls.inc"
+#include "irixlibc_x.inc"
