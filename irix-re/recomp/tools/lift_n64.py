@@ -83,7 +83,7 @@ import nm_swap                                           # noqa: E402
 
 NARGS = 8
 DYN_RESERVE = 1 << 18        # room below the frame for a function that moves its stack pointer down
-VA_SLOTS = 24                # stack arguments copied behind the frame of a function that homes its registers
+VA_SLOTS = 64                # stack arguments copied behind the frame of a function that homes its registers
 PROTO = 'uint64_t %s(' + ', '.join('uint64_t a%d' % k for k in range(NARGS)) + ', ...)'
 CALLT = '((uint64_t (*)(uint64_t, ...))(uintptr_t)(%s))'
 NCALLT = '((uint64_t (*)(int32_t, ...))(uintptr_t)(%s))'     # i386: 4-byte argument words
@@ -1021,7 +1021,7 @@ class Lifter:
         # never loads them back and never takes their address.  A narrow store there (an int written to the last
         # four bytes of its slot, the big-endian lane) is widened to the whole slot, which is what the callee reads.
         stored, used = set(), set()
-        lim = min(64, F)
+        lim = min(8 * VA_SLOTS, F)
         for i in insns:
             if i.rs != 29 or not 0 <= i.imm < lim:
                 continue
@@ -1030,9 +1030,11 @@ class Lifter:
             elif i.op in self.LD or i.op in (0x31, 0x35, 0x39, 0x3d, 0x1a, 0x1b, 0x2c, 0x2d):
                 used.add(i.imm // 8)
             elif i.op in (0x19, 0x09) and i.rt != 29:
-                used.update(range(i.imm // 8, 8))
+                used.update(range(i.imm // 8, lim // 8))
         self.outargs = set() if self.dyn else stored - used
-        self.out_slots = max(stored) + 1 if stored else 0
+        # The first eight slots are passed on whatever else happens to them; further up are locals and saved registers
+        # too, so there only the slots that look like arguments count (long XtVaCreateWidget lists).
+        self.out_slots = max([k + 1 for k in stored if k < 8] + [k + 1 for k in self.outargs], default=0)
         # A callee-saved register that the function sets once, from the GOT, holds that address for the whole
         # function (a function pointer or a table base kept across a loop); reloading it from the frame on the way
         # out does not count.

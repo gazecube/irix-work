@@ -34,3 +34,8 @@ static __inline__ struct protoent *rpc_gpbn_(const char *n, struct protoent *p, 
 #define gethostbyname_r rpc_ghbn_
 #define gethostbyaddr_r rpc_ghba_
 #define getprotobyname_r rpc_gpbn_
+/* IRIX's select leaves the timeout alone; Linux's writes back the time left, which would turn the retry loop into a flood */
+#include <sys/select.h>
+static __inline__ int rpc_select_(int n, fd_set *r, fd_set *w, fd_set *x, const struct timeval *t)
+{ struct timeval c; if (t) c = *t; return select(n, r, w, x, t ? &c : 0); }
+#define select rpc_select_
