@@ -92,11 +92,16 @@ struct port *alOpenPort(const char *name, const char *dir, struct config *c)
     if (p->out && start(p)) { free(p); setoserror(errno); return 0; }
     return p;
 }
+int alZeroFrames(struct port *, int);
 int alClosePort(struct port *p)
 {
     if (!p) return fail(AL_BAD_PORT);
     say("close after %lld frames", p->frames);
-    if (p->fd >= 0) { close(p->fd); waitpid(p->pid, 0, 0); }          /* the player plays what it has and ends */
+    if (p->fd >= 0) {
+        if (p->frames) alZeroFrames(p, p->rate / 5);                  /* silence last: an X-Fi was heard repeating the end of a sound */
+        close(p->fd);                                                 /* the player plays what it has and ends */
+        waitpid(p->pid, 0, 0);
+    }
     free(p);
     return 0;
 }
