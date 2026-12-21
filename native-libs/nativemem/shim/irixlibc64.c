@@ -557,7 +557,8 @@ int irix_fprintf(struct ifile *f, const char *fmt, ...)
     return r;
 }
 /* An IRIX va_list is the address of the next argument, eight bytes apart in N32 and N64 alike.  The host's holds words
- * of the host's sizes: the format says which.  `scan`: every conversion takes a pointer. */
+ * of the host's sizes: the format says which.  `scan` 1: every conversion takes a pointer; 2: the arguments are a plain
+ * array of whole registers, not lifted memory. */
 #define VA_BYTES 1024
 static void va_build(va_list *out, char *buf)
 {
@@ -573,20 +574,20 @@ static void va_conv(va_list *out, char *buf, const char *fmt, uintptr_t ap, int 
     char *o = buf;
     lift_tag t;
     const char *f = fmt;
-#define SLOT() (ap = (ap + 7) & ~(uintptr_t)7, ap += 8, LD8(ap - 8, &t))
+#define SLOT() (ap = (ap + 7) & ~(uintptr_t)7, ap += 8, scan & 2 ? *(uint64_t *)(ap - 8) : LD8(ap - 8, &t))
 #define WORD() do { uint64_t v_ = SLOT(); if (o < buf + VA_BYTES - 16) { if (ILP32) { *(uint32_t *)o = (uint32_t)v_; o += 4; } else { *(uint64_t *)o = v_; o += 8; } } } while (0)
     while (f && *f) {
         int wide = 0, big = 0, skip = 0;
         if (*f++ != '%') continue;
         for (; *f && !strchr("diouxXcCsSpneEfFgGaA%[", *f); f++) {
-            if (*f == '*') { if (scan) skip = 1; else WORD(); }
+            if (*f == '*') { if (scan & 1) skip = 1; else WORD(); }
             else if (*f == 'l') wide++;
             else if (*f == 'L') big = 1;
             else if (*f == 'j') wide = 2;
         }
         if (!*f) break;
         if (*f == '%') { f++; continue; }
-        if (scan) {
+        if (scan & 1) {
             int set = *f == '[';
             if (!skip) WORD();
             f++;
@@ -618,14 +619,20 @@ static void va_conv(va_list *out, char *buf, const char *fmt, uintptr_t ap, int 
 #define VA(fmt, scan) char vab_[VA_BYTES] __attribute__((aligned(16))); va_list ap; va_conv(&ap, vab_, fmt, iap, scan)
 int irix_vfprintf(struct ifile *f, const char *fmt, uintptr_t iap) { VA(fmt, 0); FILE *h = host_of(f); int r = vfprintf(h, fmt, ap); sync_flags(f, h); return r; }
 int irix_vprintf(const char *fmt, uintptr_t iap) { VA(fmt, 0); return vprintf(fmt, ap); }
-int irix_vsprintf(char *s, const char *fmt, uintptr_t iap) { VA(fmt, 0); return vsprintf(s, fmt, ap); }
-int irix_vsnprintf(char *s, size_t n, const char *fmt, uintptr_t iap) { VA(fmt, 0); return vsnprintf(s, n, fmt, ap); }
+int irix_vsprintf(char *s, const char *fmt, uintptr_t iap) { VA(fmt, 0); int n = vsprintf(s, fmt, ap); lm_raw(s, (long)n + 1); return n; }
+int irix_vsnprintf(char *s, size_t n, const char *fmt, uintptr_t iap) { VA(fmt, 0); int w = vsnprintf(s, n, fmt, ap); if (n) lm_raw(s, w < 0 ? 1 : (size_t)w < n ? (long)w + 1 : (long)n); return w; }
 void irix_vsyslog(int pri, const char *fmt, uintptr_t iap)
 {
     extern void vsyslog(int, const char *, va_list);
     VA(fmt, 0);
     vsyslog(pri, fmt, ap);
 }
+/* printf and its relations called from lifted code: `r` is the whole register, or stack slot, of every argument behind the
+ * format.  A double or a long long is one of those, and two words of an i386 call. */
+int lift_printf(const char *fmt, const uint64_t *r) { uintptr_t iap = (uintptr_t)r; VA(fmt, 2); return vprintf(fmt, ap); }
+int lift_fprintf(struct ifile *f, const char *fmt, const uint64_t *r) { uintptr_t iap = (uintptr_t)r; VA(fmt, 2); FILE *h = host_of(f); int n = vfprintf(h, fmt, ap); sync_flags(f, h); return n; }
+int lift_sprintf(char *s, const char *fmt, const uint64_t *r) { uintptr_t iap = (uintptr_t)r; VA(fmt, 2); int n = vsprintf(s, fmt, ap); lm_raw(s, (long)n + 1); return n; }
+int lift_snprintf(char *s, size_t n, const char *fmt, const uint64_t *r) { uintptr_t iap = (uintptr_t)r; VA(fmt, 2); int w = vsnprintf(s, n, fmt, ap); if (n) lm_raw(s, w < 0 ? 1 : (size_t)w < n ? (long)w + 1 : (long)n); return w; }
 int irix_fscanf(struct ifile *f, const char *fmt, ...)
 {
     FILE *h = host_of(f);
@@ -734,7 +741,14 @@ int irix_munmap(void *a, size_t n)
     return r;
 }
 int irix_close(int fd) { int r = close(fd); SETERR(); return r; }
-int irix_access(const char *p, int m) { int r = access(p, m); SETERR(); return r; }
+int irix_access(const char *p, int m)      /* IRIX adds EFF_ONLY_OK 010, by the effective ids, and EX_OK 020, a file that can be run */
+{
+    struct stat st;
+    int r = faccessat(AT_FDCWD, p, (m & 7) | (m & 020 ? X_OK : 0), m & 010 ? AT_EACCESS : 0);
+    if (!r && m & 020 && !stat(p, &st) && !S_ISREG(st.st_mode)) { errno = EACCES; r = -1; }
+    SETERR();
+    return r;
+}
 int irix_unlink(const char *p) { int r = unlink(p); SETERR(); return r; }
 
 /* ---- struct timeval (N64): 32 bits of padding, the 32-bit tv_sec, then the 64-bit tv_usec.  Sixteen bytes like the
@@ -1207,9 +1221,58 @@ static long kcall(int nr, const char *name, long a, long b, long c, long d, long
     SETERR();
     return r;
 }
-long syssgi(long a, long b, long c, long d, long e, long f) { return kcall(IRIX_NR_syssgi, "syssgi", a, b, c, d, e, f); }
+/* the host id is the machine's IP address (network.options sets it to the primary interface's) */
+#include <ifaddrs.h>
+#include <net/if.h>
+long irix_gethostid(void)
+{
+    struct ifaddrs *all = 0, *i;
+    uint32_t id = 0x7f000001;
+    if (!getifaddrs(&all)) {
+        for (i = all; i; i = i->ifa_next)
+            if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && (i->ifa_flags & IFF_UP) && !(i->ifa_flags & IFF_LOOPBACK)) {
+                memcpy(&id, (char *)i->ifa_addr + 4, 4);
+                id = __builtin_bswap32(id);
+                break;
+            }
+        freeifaddrs(all);
+    }
+    errno = 0;
+    return (long)(int32_t)id;
+}
+/* The hardware inventory (syssgi SGI_INVENT) while the kernel does not answer it: what Linux knows about the machine, collected
+ * by the old runtime's IrixKernelInfo.c, as inventory_t records. */
+#include "../../../irix-re/recomp/runtime/IrixKernelInfo.h"
+struct irix_invent { void *next; int cls, type, controller, unit, state; };
+static long host_inventory(long what, struct irix_invent *to, size_t bytes)
+{
+    IrixKinfoInvent r[256];
+    size_t i, n;
+    if (what == 1) return sizeof(struct irix_invent);                              /* SGI_INV_SIZEOF */
+    if (what != 2) { errno = EINVAL; SETERR(); return -1; }                        /* SGI_INV_READ */
+    n = irix_kinfo_inventory(r, 256);
+    if (n > bytes / sizeof *to) n = bytes / sizeof *to;
+    for (i = 0; i < n; i++)
+        to[i] = (struct irix_invent){ 0, r[i].inv_class, r[i].inv_type, r[i].inv_controller, r[i].inv_unit, r[i].inv_state };
+    return (long)(n * sizeof *to);
+}
+long syssgi(long a, long b, long c, long d, long e, long f)
+{
+    if (a == 5 && syscall(IRIX_NR_syssgi, a, b, c, d, e, f) == -1 && errno == ENOSYS) {      /* SGI_INVENT */
+        errno = 0;
+        return host_inventory(b, (struct irix_invent *)c, (size_t)d);
+    }
+    return kcall(IRIX_NR_syssgi, "syssgi", a, b, c, d, e, f);
+}
 long _syssgi(long a, long b, long c, long d, long e, long f) __attribute__((alias("syssgi")));
-long sysmp(long a, long b, long c, long d, long e, long f) { return kcall(IRIX_NR_sysmp, "sysmp", a, b, c, d, e, f); }
+long sysmp(long a, long b, long c, long d, long e, long f)
+{
+    if ((a == 1 || a == 2) && syscall(IRIX_NR_sysmp, a, b, c, d, e, f) == -1 && errno == ENOSYS) {      /* MP_NPROCS, MP_NAPROCS */
+        errno = 0;
+        return irix_kinfo_nprocs();
+    }
+    return kcall(IRIX_NR_sysmp, "sysmp", a, b, c, d, e, f);
+}
 long schedctl(long a, long b, long c, long d, long e, long f) { return kcall(IRIX_NR_schedctl, "schedctl", a, b, c, d, e, f); }
 /* prctl: irixlibc_calls.inc */
 long sysctl(long a, long b, long c, long d) { (void)a; (void)b; (void)c; (void)d; errno = ENOSYS; return -1; }

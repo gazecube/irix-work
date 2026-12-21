@@ -173,3 +173,8 @@ int fp_class_f(float f) { uint32_t b; memcpy(&b, &f, 4); return fpclassify(f) ==
 long tell(int fd) { return irix_lseek(fd, 0, SEEK_CUR); }
 /* the parts of an Origin; the kernel says no on every other machine */
 int get_module_info(int index, void *info, size_t size) { return (int)syssgi(192 /* SGI_MODULE_INFO */, index, (long)info, size, 0, 0); }
+/* libsaNetwork: what comes after a successful yp_bind, which there is not (irixlibc64.c), and the exports file */
+struct timeval _ypserv_timeout = { 5, 0 };
+NOT_HERE(clnt_broadcast) NOT_HERE(xdr_ypdomain_wrap_string) NOT_HERE(xdr_ypreq_nokey) NOT_HERE(xdr_ypresp_master)
+NOT_HERE(setexportent) NOT_HERE(getexportent) NOT_HERE(addexportent) NOT_HERE(remexportent) NOT_HERE(endexportent) NOT_HERE(issubdir)
+NOT_HERE(_sgi_nl_error)

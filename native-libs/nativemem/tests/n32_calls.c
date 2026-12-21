@@ -35,5 +35,15 @@ int main(void)
     T(irix_sysinfo(2, b, 100) == (long)strlen(b) + 1 && b[0]);
     T(irix_prctl(5) >= 1 && irix_prctl(14) == 0);
     T(irix_readlink("/proc/self/exe", b, 200) > 5 && b[0] == '/' && LD4((uintptr_t)b, &t) >> 24 == '/');
+    {   /* a double and a long long are one IRIX register and two words of an i386 call */
+        extern int lift_sprintf(char *, const char *, const uint64_t *), lift_snprintf(char *, size_t, const char *, const uint64_t *);
+        extern long irix_gethostid(void);
+        union { double d; uint64_t u; } x = { 15.6 };
+        uint64_t r[] = { x.u, (uintptr_t)"GB", 123456789012345ull, (uint64_t)-7ll };
+        T(lift_sprintf(b, "%5.1f %s %lld %d", r) == 27 && !strcmp(b, " 15.6 GB 123456789012345 -7"  ) || (puts(b), 0));
+        T(lift_snprintf(b, 5, "%5.1f %s", r) == 8 && !strcmp(b, " 15."));
+        T((unsigned long)irix_gethostid() >> 24 != 0);
+    }
+    { extern int irix_access(const char *, int); T(!irix_access("/bin/sh", 16) && irix_access("/usr", 16) == -1 && irix_access("/etc/passwd", 16) == -1 && !irix_access("/etc/passwd", 4) && !irix_access("/usr", 0)); }
     return bad;
 }

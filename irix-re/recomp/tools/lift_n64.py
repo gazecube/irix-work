@@ -491,9 +491,16 @@ class Lifter:
     def call(self, target, name=None, wide=False):
         return self.call1(target, name, wide) + (' t2 = 0;' if 2 in self.tagged else '')
 
+    PRINTF = {'printf': 1, 'fprintf': 2, 'sprintf': 2, 'snprintf': 3}      # arguments up to the format
+
     def call1(self, target, name=None, wide=False):
         proto = self.img.protos.get(name) if name else None
         self.wide = wide or PW == 8
+        if PW == 4 and proto and name in self.PRINTF and name in self.img.wrapped:
+            # the format decides how many words an argument is: libc.so.1 sorts the whole registers
+            n = self.PRINTF[name]
+            return '{ uint64_t a_[] __attribute__((aligned(16))) = { %s }; r2 = (uint64_t)(int64_t)(int32_t)lift_%s(%s, a_ + %d); }' % (
+                ', '.join(self.args()), name, ', '.join('(uint32_t)r%d' % (4 + k) for k in range(n)), n)
         if proto and proto.get('ptr'):
             pre, post = [], []
             for k, size, fields, cnt in proto['ptr']:
@@ -1453,6 +1460,7 @@ def main():
                     img.protos.pop(x['name'], None)
                     if x['type'] == 2:
                         img.lifted_names.add(x['name'])
+    img.wrapped = set(Path(args[args.index('--wrapped') + 1]).read_text().split()) if '--wrapped' in args else set()
     if '--wrapped' in args:
         # functions the libc layer provides itself take IRIX layouts and look after the memory states themselves
         for n in Path(args[args.index('--wrapped') + 1]).read_text().split():
@@ -1489,6 +1497,9 @@ def main():
         w.write('static inline double FD(uint64_t v) { union { uint64_t u; double d; } x; x.u = v; return x.d; }\n')
         w.write('static inline uint64_t SF(uint64_t o, float v) { union { uint32_t u; float f; } x; x.f = v; return x.u; }\n')
         w.write('static inline uint64_t DF(double v) { union { uint64_t u; double d; } x; x.d = v; return x.u; }\n')
+        if PW == 4:                            # printf and its relations with the whole registers of the arguments (libc.so.1)
+            w.write('extern int lift_printf(uint32_t, const uint64_t *), lift_fprintf(uint32_t, uint32_t, const uint64_t *), '
+                    'lift_sprintf(uint32_t, uint32_t, const uint64_t *), lift_snprintf(uint32_t, uint32_t, uint32_t, const uint64_t *);\n')
         w.write('#define LTLS __attribute__((weak, tls_model("initial-exec")))\n'
                 '__thread uint64_t lift_fpa[8] LTLS; __thread uint64_t lift_fpr LTLS; __thread uint64_t lift_r3 LTLS;\n')
         if PW == 4:
