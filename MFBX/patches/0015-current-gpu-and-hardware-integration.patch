@@ -1,0 +1,1962 @@
+diff --git a/dix/property.c b/dix/property.c
+index 2ac00c2..040f2af 100644
+--- a/dix/property.c
++++ b/dix/property.c
+@@ -56,6 +56,7 @@ SOFTWARE.
+ #include "dispatch.h"
+ #include "swaprep.h"
+ #include "xace.h"
++#include "client.h"
+ 
+ /*****************************************************************
+  * Property Stuff
+@@ -262,6 +263,12 @@ dixChangeWindowProperty(ClientPtr pClient, WindowPtr pWin, Atom property,
+     unsigned char *data;
+     Mask access_mode;
+ 
++    if (getenv("XMFB_TRACE_OVERLAY_WRITES") && NameForAtom(property) &&
++        !strcmp(NameForAtom(property), "SERVER_OVERLAY_VISUALS"))
++        ErrorF("overlay property write: client=%d pid=%ld command=%s format=%d items=%lu first=%lx\n",
++               pClient->index, (long)GetClientPid(pClient),
++               GetClientCmdName(pClient) ? GetClientCmdName(pClient) : "server",
++               format, len, len && format == 32 ? (unsigned long)((const CARD32 *)value)[0] : 0);
+     sizeInBytes = format >> 3;
+     totalSize = len * sizeInBytes;
+     access_mode = (mode == PropModeReplace) ? DixWriteAccess : DixBlendAccess;
+diff --git a/glamor/glamor.h b/glamor/glamor.h
+index 3115747..baa7648 100644
+--- a/glamor/glamor.h
++++ b/glamor/glamor.h
+@@ -108,6 +108,11 @@ extern _X_EXPORT void glamor_fini(ScreenPtr screen);
+  * Otherwise, the glamor internal structure will not be freed.*/
+ extern _X_EXPORT Bool glamor_close_screen(ScreenPtr screen);
+ 
++/* Optional SGI plane adapter, retaining the driver's screen pixmap as scanout. */
++extern _X_EXPORT Bool glamor_mfbx_screen_init(ScreenPtr screen);
++extern _X_EXPORT void glamor_mfbx_debug_scanout(ScreenPtr screen);
++extern _X_EXPORT uint32_t glamor_mfbx_compose(ScreenPtr screen);
++
+ extern _X_EXPORT uint32_t glamor_get_pixmap_texture(PixmapPtr pixmap);
+ 
+ extern _X_EXPORT Bool glamor_set_pixmap_texture(PixmapPtr pixmap,
+diff --git a/glamor/glamor_glx.c b/glamor/glamor_glx.c
+index 7107c7c..34b4c50 100644
+--- a/glamor/glamor_glx.c
++++ b/glamor/glamor_glx.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include <epoxy/glx.h>
++#include <epoxy/egl.h>
+ #include "glamor_context.h"
+ 
+ /**
+@@ -49,12 +50,26 @@ glamor_glx_make_current(struct glamor_context *glamor_ctx)
+ }
+ 
+ 
++static void
++glamor_external_egl_make_current(struct glamor_context *ctx)
++{
++    eglMakeCurrent(ctx->display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
++    eglMakeCurrent(ctx->display,ctx->drawable,ctx->drawable,ctx->ctx);
++}
++
+ Bool
+ glamor_glx_screen_init(struct glamor_context *glamor_ctx)
+ {
+     glamor_ctx->ctx = glXGetCurrentContext();
+-    if (!glamor_ctx->ctx)
+-        return False;
++    if (!glamor_ctx->ctx) {
++        /* A nested DDX can own its EGL context without an xf86 ScrnInfo. */
++        glamor_ctx->ctx=eglGetCurrentContext();
++        if (glamor_ctx->ctx == EGL_NO_CONTEXT) return False;
++        glamor_ctx->display=eglGetCurrentDisplay();
++        glamor_ctx->drawable=eglGetCurrentSurface(EGL_DRAW);
++        glamor_ctx->make_current=glamor_external_egl_make_current;
++        return True;
++    }
+ 
+     glamor_ctx->display = glXGetCurrentDisplay();
+     if (!glamor_ctx->display)
+diff --git a/hw/xfree86/common/xf86Init.c b/hw/xfree86/common/xf86Init.c
+index 5695e71..dd4c6f2 100644
+--- a/hw/xfree86/common/xf86Init.c
++++ b/hw/xfree86/common/xf86Init.c
+@@ -263,8 +263,28 @@ xf86ScreenInit(ScreenPtr pScreen, int argc, char **argv)
+ {
+     ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
+ 
++    int i;
++    Bool enabled = FALSE, debug_planes = FALSE;
++    Bool (*init_planes)(ScreenPtr);
++    void (*debug_scanout)(ScreenPtr);
++
+     pScrn->pScreen = pScreen;
+-    return pScrn->ScreenInit (pScreen, argc, argv);
++    if (!pScrn->ScreenInit(pScreen, argc, argv))
++        return FALSE;
++    for (i = 1; i < argc; i++)
++        if (!strcmp(argv[i], "-sgi-planes")) enabled = TRUE;
++        else if (!strcmp(argv[i], "-sgi-planes-debug")) enabled = debug_planes = TRUE;
++    if (!enabled) return TRUE;
++    init_planes = LoaderSymbol("glamor_mfbx_screen_init");
++    if (!init_planes) {
++        xf86DrvMsg(pScrn->scrnIndex, X_ERROR,
++                   "SGI planes require the MFBX glamoregl module\n");
++        return FALSE;
++    }
++    if(!init_planes(pScreen)) return FALSE;
++    debug_scanout=LoaderSymbol("glamor_mfbx_debug_scanout");
++    if(debug_planes && debug_scanout) debug_scanout(pScreen);
++    return TRUE;
+ }
+ 
+ static void
+@@ -923,6 +943,7 @@ xf86CheckPrivs(const char *option, const char *arg)
+ int
+ ddxProcessArgument(int argc, char **argv, int i)
+ {
++    if (!strcmp(argv[i], "-sgi-planes") || !strcmp(argv[i], "-sgi-planes-debug")) return 1;
+     /* First the options that are not allowed with elevated privileges */
+     if (!strcmp(argv[i], "-modulepath")) {
+         CHECK_FOR_REQUIRED_ARGUMENTS(1);
+@@ -1250,6 +1271,7 @@ ddxUseMsg(void)
+     ErrorF("-showDefaultLibPath    show the server default library path\n");
+     ErrorF
+         ("-novtswitch            don't automatically switch VT at reset & exit\n");
++    ErrorF("-sgi-planes           enable SGI planes on depth-24 glamor screens\n");
+     ErrorF("-sharevts              share VTs with another X server\n");
+     /* OS-specific usage */
+     xf86UseMsg();
+diff --git a/hw/xfree86/glamor_egl/meson.build b/hw/xfree86/glamor_egl/meson.build
+index 7eae058..8cdd852 100644
+--- a/hw/xfree86/glamor_egl/meson.build
++++ b/hw/xfree86/glamor_egl/meson.build
+@@ -1,5 +1,6 @@
+ glamoregl_src = [
+     '../../../glamor/glamor_egl.c',
++    '../../../glamor/glamor_mfbx.c',
+     '../../../glamor/glamor_eglmodule.c',
+     'glamor_xf86_xv.c',
+ ]
+diff --git a/hw/xmfb/InitOutput.c b/hw/xmfb/InitOutput.c
+index 7b3648f..72548a5 100644
+--- a/hw/xmfb/InitOutput.c
++++ b/hw/xmfb/InitOutput.c
+@@ -43,6 +43,9 @@ from The Open Group.
+ #include "fb.h"
+ #include "colormapst.h"
+ #include "xmfb.h"
++#include "gpu.h"
++#include "glamor.h"
++#include "gc.h"
+ #include "windowstr.h"
+ #include "mipointer.h"
+ #include "cursorstr.h"
+@@ -110,6 +113,8 @@ typedef struct {
+     unsigned char *plane8[XL_COUNT];    /* XL_UNDER, XL_OVERLAY, XL_POPUP */
+     int stride8;
+     PixmapPtr planePix[XL_COUNT];
++    PixmapPtr gpuRootMask;
++    CloseScreenProcPtr gpuClose;
+     VisualID layerVid[XL_COUNT];
+     ColormapPtr cmap[XL_COUNT];
+     uint32_t rgb[XL_COUNT][256];
+@@ -266,6 +271,11 @@ ddxInputThreadInit(void)
+ }
+ #endif
+ 
++static unsigned xmfbHostFps = 60;
++static Bool xmfbUseGlamor;
++static Bool xmfbGpuReadback;
++static Bool xmfbHardwarePlanesTest;
++
+ void
+ ddxUseMsg(void)
+ {
+@@ -275,6 +285,9 @@ ddxUseMsg(void)
+            "(default on)\n");
+     ErrorF("-linebias n            adjust thin line pixelization\n");
+     ErrorF("-host display          show the screen in a window on the host display\n");
++    ErrorF("-glamor              GPU plane pixmaps and composition (requires -host)\n");
++    ErrorF("-gpu-readback        publish GPU output to the framebuffer for tests\n");
++    ErrorF("-host-fps rate        presentation cap (default 60, range 1..1000)\n");
+     ErrorF("-host-title string     title of that window\n");
+     ErrorF("-host-pos x y          place the window at x,y without a border (no window manager)\n");
+     ErrorF("-blackpixel n          pixel value for black\n");
+@@ -408,6 +421,19 @@ ddxProcessArgument(int argc, char *argv[], int i)
+         fbmemtype = SHARED_MEMORY_FB;
+         return 2;
+     }
++    if (strcmp(argv[i], "-glamor") == 0) { xmfbUseGlamor = TRUE; return 1; }
++    if (strcmp(argv[i], "-sgi-planes") == 0) { xmfbHardwarePlanesTest = TRUE; xmfbUseGlamor = TRUE; return 1; }
++    if (strcmp(argv[i], "-gpu-readback") == 0) { xmfbGpuReadback = TRUE; return 1; }
++    if (strcmp(argv[i], "-host-fps") == 0) {
++        char *end;
++        long fps;
++        if (++i >= argc) UseMsg();
++        fps = strtol(argv[i], &end, 10);
++        if (*end || fps < 1 || fps > 1000)
++            FatalError("Xmfb: -host-fps must be in 1..1000\n");
++        xmfbHostFps = (unsigned)fps;
++        return 2;
++    }
+     if (strcmp(argv[i], "-host-title") == 0) {
+         if (++i >= argc)
+             UseMsg();
+@@ -735,8 +761,16 @@ xmfbCoverWindow(vfbScreenInfoPtr pvfb, unsigned char **cover, WindowPtr pWin)
+             int l = xmfbWindowLayer(pWin);
+ 
+             if (l != XL_IMAGE) {
+-                BoxPtr b = RegionRects(&pWin->borderClip);
+-                int nb = RegionNumRects(&pWin->borderClip), i;
++                RegionRec painted, border;
++                BoxPtr b;
++                int nb, i;
++
++                RegionNull(&painted);
++                RegionNull(&border);
++                RegionSubtract(&border, &pWin->borderClip, &pWin->winSize);
++                RegionUnion(&painted, &pWin->clipList, &border);
++                b = RegionRects(&painted);
++                nb = RegionNumRects(&painted);
+ 
+                 for (i = 0; i < nb; i++) {
+                     int y;
+@@ -747,6 +781,8 @@ xmfbCoverWindow(vfbScreenInfoPtr pvfb, unsigned char **cover, WindowPtr pWin)
+                                    1, (size_t) (b[i].x2 > pvfb->width ? pvfb->width : b[i].x2) -
+                                    (b[i].x1 < 0 ? 0 : b[i].x1));
+                 }
++                RegionUninit(&painted);
++                RegionUninit(&border);
+             }
+         }
+         if (pWin->firstChild)
+@@ -754,6 +790,114 @@ xmfbCoverWindow(vfbScreenInfoPtr pvfb, unsigned char **cover, WindowPtr pWin)
+     }
+ }
+ 
++static void
++xmfbGpuFill(PixmapPtr pixmap, RegionPtr region, unsigned pixel)
++{
++    GCPtr gc = GetScratchGC(pixmap->drawable.depth, pixmap->drawable.pScreen);
++    ChangeGCVal foreground;
++    BoxPtr boxes = RegionRects(region);
++    int count = RegionNumRects(region), i;
++    xRectangle *rects = calloc(count ? count : 1, sizeof(*rects));
++    if (!gc || !rects) FatalError("Xmfb: cannot allocate GPU fill resources\n");
++    foreground.val = pixel;
++    ChangeGC(NullClient, gc, GCForeground, &foreground);
++    ValidateGC(&pixmap->drawable, gc);
++    for (i = 0; i < count; i++) {
++        rects[i].x = boxes[i].x1; rects[i].y = boxes[i].y1;
++        rects[i].width = boxes[i].x2 - boxes[i].x1;
++        rects[i].height = boxes[i].y2 - boxes[i].y1;
++    }
++    if (count) gc->ops->PolyFillRect(&pixmap->drawable, gc, count, rects);
++    FreeScratchGC(gc); free(rects);
++}
++
++static void
++xmfbGpuCover(WindowPtr window, RegionPtr cover)
++{
++    for (; window; window = window->nextSib) {
++        if (window->viewable && window->drawable.class == InputOutput) {
++            RegionRec border;
++            int layer = xmfbWindowLayer(window);
++            RegionNull(&border);
++            RegionSubtract(&border, &window->borderClip, &window->winSize);
++            RegionUnion(&cover[layer], &cover[layer], &window->clipList);
++            RegionUnion(&cover[layer], &cover[layer], &border);
++            RegionUninit(&border);
++        }
++        if (window->firstChild) xmfbGpuCover(window->firstChild, cover);
++    }
++}
++
++static void
++xmfbGpuSweep(vfbScreenInfoPtr pvfb, ScreenPtr screen)
++{
++    RegionRec cover[XL_COUNT], whole, clear;
++    BoxRec bounds = { 0, 0, pvfb->width, pvfb->height };
++    int layer;
++    RegionInit(&whole, &bounds, 1); RegionNull(&clear);
++    for (layer = 0; layer < XL_COUNT; layer++) RegionNull(&cover[layer]);
++    xmfbGpuCover(screen->root->firstChild, cover);
++    for (layer = 0; layer < XL_COUNT; layer++) {
++        if (layer != XL_IMAGE) {
++            RegionSubtract(&clear, &whole, &cover[layer]);
++            xmfbGpuFill(pvfb->planePix[layer], &clear, 0);
++        }
++        RegionUninit(&cover[layer]);
++    }
++    xmfbGpuFill(pvfb->gpuRootMask, &whole, 0);
++    xmfbGpuFill(pvfb->gpuRootMask, &screen->root->clipList, 255);
++    RegionUninit(&clear); RegionUninit(&whole);
++}
++
++static void
++xmfbGpuFrame(vfbScreenInfoPtr pvfb)
++{
++    if (xmfbHardwarePlanesTest) {
++        uint32_t texture=glamor_mfbx_compose(screenInfo.screens[0]);
++        if (texture) xmfbGpuPresentOutput(texture,
++            xmfbGpuReadback ? (uint32_t *)pvfb->pfbMemory : NULL,pvfb->paddedWidth);
++        return;
++    }
++    uint32_t textures[XL_COUNT];
++    WindowPtr win = inputInfo.pointer ? GetSpriteWindow(inputInfo.pointer) : NULL;
++    CursorPtr cursor = NULL;
++    uint32_t *pixels = NULL;
++    int layer, w = 0, h = 0, x = 0, y = 0, dx, dy;
++    if (xmfbPlanesDirty) {
++        xmfbPlanesDirty = FALSE;
++        xmfbGpuSweep(pvfb, screenInfo.screens[0]);
++    }
++    for (layer = 0; layer < XL_COUNT; layer++) {
++        textures[layer] = glamor_get_pixmap_texture(pvfb->planePix[layer]);
++        if (!textures[layer]) FatalError("Xmfb: plane %d is not GPU-backed\n", layer);
++    }
++    for (; win; win = win->parent)
++        if (win->optional && win->optional->cursor) { cursor = win->optional->cursor; break; }
++    if (cursor && cursor != NullCursor && cursor->bits && inputInfo.pointer) {
++        uint32_t fg = 0xff000000 | ((cursor->foreRed >> 8) << 16) |
++                      ((cursor->foreGreen >> 8) << 8) | (cursor->foreBlue >> 8);
++        uint32_t bg = 0xff000000 | ((cursor->backRed >> 8) << 16) |
++                      ((cursor->backGreen >> 8) << 8) | (cursor->backBlue >> 8);
++        w = cursor->bits->width; h = cursor->bits->height;
++        GetSpritePosition(inputInfo.pointer, &x, &y);
++        x -= cursor->bits->xhot; y -= cursor->bits->yhot;
++        pixels = calloc((size_t)w * h, 4);
++        if (!pixels) FatalError("Xmfb: cannot allocate cursor buffer\n");
++        for (dy = 0; dy < h; dy++) for (dx = 0; dx < w; dx++) {
++            if (cursor->bits->argb) pixels[dy*w+dx] = cursor->bits->argb[dy*w+dx];
++            else {
++                int byte = dy * BitmapBytePad(w) + (dx >> 3), bit = dx & 7;
++                if ((cursor->bits->mask[byte] >> bit) & 1)
++                    pixels[dy*w+dx] = ((cursor->bits->source[byte] >> bit) & 1) ? fg : bg;
++            }
++        }
++    }
++    xmfbGpuPresent(textures, glamor_get_pixmap_texture(pvfb->gpuRootMask), pvfb->rgb,
++                   pixels, w, h, x, y,
++                   xmfbGpuReadback ? (uint32_t *)pvfb->pfbMemory : NULL, pvfb->paddedWidth);
++    free(pixels);
++}
++
+ static void
+ xmfbSweepPlanes(vfbScreenInfoPtr pvfb, ScreenPtr pScreen)
+ {
+@@ -804,6 +948,10 @@ xmfbComposite(vfbScreenInfoPtr pvfb)
+     size_t n = (size_t) pvfb->paddedWidth * (size_t) pvfb->height;
+     int x, y;
+ 
++    if (xmfbUseGlamor) {
++        if (xmfbHardwarePlanesTest || pvfb->planePix[XL_IMAGE]) xmfbGpuFrame(pvfb);
++        return TRUE;
++    }
+     if (!pvfb->img || !out)
+         return FALSE;
+     if (xmfbPlanesDirty && screenInfo.numScreens > 0) {
+@@ -846,22 +994,47 @@ xmfbComposite(vfbScreenInfoPtr pvfb)
+ 
+ static Bool xmfbHostActive;
+ 
+-/* ~50 Hz: composite the planes and push the frame to the host window */
++
++
++/* Composite on a deadline: time spent rendering counts toward the interval. */
+ static void
+ xmfbBlockHandler(void *blockData, void *timeout)
+ {
++    static CARD64 reportAt, workUs;
++    static unsigned polls, changed;
++    unsigned interval = (1000000u + xmfbHostFps - 1) / xmfbHostFps;
++    CARD64 now = GetTimeInMicros(), next = interval;
+     int i;
+ 
+     for (i = 0; i < vfbNumScreens; i++) {
+-        unsigned long now = GetTimeInMillis();
+-
+-        if (now - vfbScreens[i].lastComposite >= 20) {
+-            if (xmfbComposite(&vfbScreens[i]) && xmfbHostActive)
+-                xmfbHostPresent();
++        CARD64 elapsed = now - vfbScreens[i].lastComposite;
++        if (elapsed >= interval) {
++            CARD64 start = GetTimeInMicros();
++            if (xmfbComposite(&vfbScreens[i])) {
++                changed++;
++                if (xmfbHostActive) xmfbHostPresent();
++            }
++            workUs += GetTimeInMicros() - start;
++            polls++;
+             vfbScreens[i].lastComposite = now;
+         }
++        {
++            CARD64 spent = GetTimeInMicros() - vfbScreens[i].lastComposite;
++            CARD64 delay = spent >= interval ? 0 : interval - spent;
++            if (delay < next) next = delay;
++        }
++    }
++    if (getenv("XMFB_PROFILE_FRAMES")) {
++        if (!reportAt) reportAt = now;
++        if (now - reportAt >= 5000000) {
++            double seconds = (now - reportAt) / 1000000.0;
++            ErrorF("Xmfb frames: polls %.1f/s changed %.1f/s mean CPU composite+submit %.2f ms cap %u\n",
++                   polls / seconds, changed / seconds,
++                   polls ? workUs / (1000.0 * polls) : 0.0, xmfbHostFps);
++            reportAt = now; polls = changed = 0; workUs = 0;
++        }
+     }
+-    AdjustWaitForDelay(timeout, 20);
++    AdjustWaitForDelay(timeout, (next + 999) / 1000);
+ }
+ 
+ static void
+@@ -1132,7 +1305,8 @@ vfbCloseScreen(ScreenPtr pScreen)
+     /*
+      * fb overwrites miCloseScreen, so do this here
+      */
+-    pScreen->devPrivate = NULL;     /* layer pixmaps: fbOverlayCloseScreen */
++    if (!xmfbHardwarePlanesTest)
++        pScreen->devPrivate = NULL;     /* legacy planes own their screen pixmap */
+ 
+     return pScreen->CloseScreen(pScreen);
+ }
+@@ -1301,6 +1475,57 @@ xmfbPublishOverlayVisuals(WindowPtr root)
+                                 n, info, FALSE);
+ }
+ 
++static void
++xmfbCollectCopyClips(WindowPtr window, RegionPtr clips)
++{
++    WindowPtr child;
++    if (!window->viewable) return;
++    if (window->drawable.class == InputOutput)
++        RegionUnion(&clips[xmfbWindowLayer(window)],
++                    &clips[xmfbWindowLayer(window)], &window->borderClip);
++    for (child = window->firstChild; child; child = child->nextSib)
++        xmfbCollectCopyClips(child, clips);
++}
++
++/* Moving a subtree must preserve every plane it contains. fbCopyWindow
++ * copies only the parent's pixmap, leaving a cross-plane child's bits behind. */
++extern void glamor_copy(DrawablePtr, DrawablePtr, GCPtr, BoxPtr, int, int, int,
++                        Bool, Bool, Pixel, void *);
++
++static void
++xmfbCopyWindow(WindowPtr window, DDXPointRec oldOrigin, RegionPtr source)
++{
++    vfbScreenInfoPtr pvfb = &vfbScreens[window->drawable.pScreen->myNum];
++    RegionRec clips[XL_COUNT];
++    int layer, dx = oldOrigin.x - window->drawable.x;
++    int dy = oldOrigin.y - window->drawable.y;
++    for (layer = 0; layer < XL_COUNT; layer++) RegionNull(&clips[layer]);
++    xmfbCollectCopyClips(window, clips);
++    RegionTranslate(source, -dx, -dy);
++    for (layer = 0; layer < XL_COUNT; layer++) {
++        DrawablePtr drawable = &pvfb->planePix[layer]->drawable;
++        RegionIntersect(&clips[layer], &clips[layer], source);
++        miCopyRegion(drawable, drawable, NULL, &clips[layer], dx, dy,
++                     xmfbUseGlamor ? glamor_copy : fbCopyWindowProc, 0, NULL);
++        RegionUninit(&clips[layer]);
++    }
++    fbValidateDrawable(&window->drawable);
++}
++
++/* Composite reassigns a whole subtree's backing pixmap when its ancestor
++ * moves or reparents. Unredirected plane windows must retain their own
++ * plane's depth and visual, including different 8-bit planes. */
++static void
++xmfbSetWindowPixmap(WindowPtr window, PixmapPtr pixmap)
++{
++    vfbScreenInfoPtr pvfb = &vfbScreens[window->drawable.pScreen->myNum];
++    if (window->drawable.class == InputOutput &&
++        window->redirectDraw == RedirectDrawNone &&
++        pvfb->planePix[xmfbWindowLayer(window)])
++        pixmap = pvfb->planePix[xmfbWindowLayer(window)];
++    _fbSetWindowPixmap(window, pixmap);
++}
++
+ static Bool
+ xmfbCreateWindow(WindowPtr pWin)
+ {
+@@ -1318,6 +1543,21 @@ xmfbCreateWindow(WindowPtr pWin)
+     return ok;
+ }
+ 
++/* Supply the hardware adapter with a GPU scanout pixmap in the nested harness. */
++static Bool
++xmfbHardwareScreenResources(ScreenPtr screen)
++{
++    PixmapPtr old, front;
++    if (!miCreateScreenResources(screen)) return FALSE;
++    old = screen->GetScreenPixmap(screen);
++    front = screen->CreatePixmap(screen, screen->width, screen->height,
++                                  screen->rootDepth, GLAMOR_CREATE_NO_LARGE);
++    if (!front) return FALSE;
++    screen->SetScreenPixmap(front);
++    if (old) screen->DestroyPixmap(old);
++    return TRUE;
++}
++
+ static Bool
+ xmfbCreateScreenResources(ScreenPtr pScreen)
+ {
+@@ -1331,16 +1571,33 @@ xmfbCreateScreenResources(ScreenPtr pScreen)
+         int bpp = l == XL_IMAGE ? 32 : 8;
+         void *bits = l == XL_IMAGE ? (void *) pvfb->img : (void *) pvfb->plane8[l];
+         int stride = l == XL_IMAGE ? pvfb->paddedWidth * 4 : pvfb->stride8;
+-        PixmapPtr pix = (*pScreen->CreatePixmap) (pScreen, 0, 0, depth, 0);
++        PixmapPtr pix = (*pScreen->CreatePixmap) (pScreen,
++            xmfbUseGlamor ? pScreen->width : 0,
++            xmfbUseGlamor ? pScreen->height : 0, depth,
++            xmfbUseGlamor ? GLAMOR_CREATE_NO_LARGE : 0);
+ 
+         if (!pix)
+             return FALSE;
+-        if (!(*pScreen->ModifyPixmapHeader) (pix, pScreen->width, pScreen->height,
++        if (!xmfbUseGlamor && !(*pScreen->ModifyPixmapHeader) (pix, pScreen->width, pScreen->height,
+                                              depth, bpp, stride, bits))
+             return FALSE;
+         pvfb->planePix[l] = pix;
+     }
+     pScreen->devPrivate = pvfb->planePix[XL_IMAGE];
++    if (xmfbUseGlamor) {
++        RegionRec whole;
++        BoxRec box = { 0, 0, pvfb->width, pvfb->height };
++        pvfb->gpuRootMask = pScreen->CreatePixmap(pScreen, pvfb->width, pvfb->height,
++                                                 8, GLAMOR_CREATE_NO_LARGE);
++        if (!pvfb->gpuRootMask) return FALSE;
++        RegionInit(&whole, &box, 1);
++        for (l = 0; l < XL_COUNT; l++) xmfbGpuFill(pvfb->planePix[l], &whole, 0);
++        xmfbGpuFill(pvfb->gpuRootMask, &whole, 0);
++        RegionUninit(&whole);
++        if (pScreen->root) xmfbSetWindowPixmap(pScreen->root, pvfb->planePix[XL_IMAGE]);
++        xmfbPlanesDirty = TRUE;
++        ErrorF("Xmfb GPU: four plane pixmaps and root mask resident in GL textures\n");
++    }
+     return TRUE;
+ }
+ 
+@@ -1358,46 +1615,6 @@ xmfbCloseScreenPlanes(ScreenPtr pScreen)
+     return TRUE;
+ }
+ 
+-/* pointer hit test: a higher plane wins over a lower one, then stacking order */
+-static WindowPtr
+-xmfbXYToWindow(ScreenPtr pScreen, SpritePtr pSprite, int x, int y)
+-{
+-    WindowPtr pWin, best;
+-    BoxRec box;
+-
+-    pSprite->spriteTraceGood = 1;       /* root window still there */
+-    pWin = pSprite->spriteTrace[pSprite->spriteTraceGood - 1]->firstChild;
+-    while (pWin) {
+-        best = NULL;
+-        for (; pWin; pWin = pWin->nextSib) {
+-            if (pWin->mapped &&
+-                x >= pWin->drawable.x - wBorderWidth(pWin) &&
+-                x < pWin->drawable.x + (int) pWin->drawable.width + wBorderWidth(pWin) &&
+-                y >= pWin->drawable.y - wBorderWidth(pWin) &&
+-                y < pWin->drawable.y + (int) pWin->drawable.height + wBorderWidth(pWin) &&
+-                (!wBoundingShape(pWin) || PointInBorderSize(pWin, x, y)) &&
+-                (!wInputShape(pWin) ||
+-                 RegionContainsPoint(wInputShape(pWin), x - pWin->drawable.x,
+-                                     y - pWin->drawable.y, &box)) &&
+-                !pWin->unhittable) {
+-                if (!best || xmfbWindowLayer(pWin) > xmfbWindowLayer(best))
+-                    best = pWin;
+-            }
+-        }
+-        if (!best)
+-            break;
+-        if (pSprite->spriteTraceGood >= pSprite->spriteTraceSize) {
+-            pSprite->spriteTraceSize += 10;
+-            pSprite->spriteTrace = reallocarray(pSprite->spriteTrace,
+-                                                pSprite->spriteTraceSize,
+-                                                sizeof(WindowPtr));
+-        }
+-        pSprite->spriteTrace[pSprite->spriteTraceGood++] = best;
+-        pWin = best->firstChild;
+-    }
+-    return pSprite->spriteTrace[pSprite->spriteTraceGood - 1];
+-}
+-
+ static Bool
+ vfbScreenInit(ScreenPtr pScreen, int argc, char **argv)
+ {
+@@ -1518,9 +1735,9 @@ vfbScreenInit(ScreenPtr pScreen, int argc, char **argv)
+                                rootdepth, ndepths, depths, defaultVisual, nvisuals,
+                                visuals);
+         if (ret) {
+-            /* the first three 8-bit PseudoColor visuals go to the planes: toolkits and
+-               fm take the first one, which is the underlay (below the windows) */
+-            static const int order[3] = { XL_UNDER, XL_OVERLAY, XL_POPUP };
++            /* the first three 8-bit PseudoColor visuals go to the planes: toolkits,
++               4Dwm and fm take the first one, the overlay */
++            static const int order[3] = { XL_OVERLAY, XL_POPUP, XL_UNDER };
+ 
+             for (i = 0; i < pScreen->numVisuals && k < 3; i++) {
+                 VisualPtr v = &pScreen->visuals[i];
+@@ -1531,7 +1748,7 @@ vfbScreenInit(ScreenPtr pScreen, int argc, char **argv)
+             if (k < 3)
+                 ret = FALSE;
+         }
+-        if (ret) {
++        if (ret && !xmfbHardwarePlanesTest) {
+ #ifdef MITSHM
+             ShmRegisterFbFuncs(pScreen);
+ #endif
+@@ -1540,7 +1757,8 @@ vfbScreenInit(ScreenPtr pScreen, int argc, char **argv)
+             pScreen->CloseScreen = xmfbCloseScreenPlanes;
+             pScreen->CreateScreenResources = xmfbCreateScreenResources;
+             pScreen->CreateWindow = xmfbCreateWindow;
+-            pScreen->XYToWindow = xmfbXYToWindow;
++            pScreen->SetWindowPixmap = xmfbSetWindowPixmap;
++            pScreen->CopyWindow = xmfbCopyWindow;
+             pScreen->ClipNotify = xmfbClipNotify;
+             miNumLayers = XL_COUNT;
+             miImageLayer = XL_IMAGE;
+@@ -1548,6 +1766,8 @@ vfbScreenInit(ScreenPtr pScreen, int argc, char **argv)
+             miWindowLayerProc = xmfbWindowLayer;
+         }
+     }
++    if (ret && xmfbHardwarePlanesTest)
++        pScreen->CloseScreen = fbCloseScreen;
+     if (ret && Render)
+         fbPictureInit(pScreen, 0, 0);
+ 
+@@ -1555,13 +1775,15 @@ vfbScreenInit(ScreenPtr pScreen, int argc, char **argv)
+         return FALSE;
+ 
+     xmfbOldCreateColormap = pScreen->CreateColormap;
+-    pScreen->CreateColormap = xmfbCreateColormap;
++    if (!xmfbHardwarePlanesTest) pScreen->CreateColormap = xmfbCreateColormap;
+ 
+     if (!vfbRandRInit(pScreen))
+        return FALSE;
+ 
+-    pScreen->InstallColormap = vfbInstallColormap;
+-    pScreen->StoreColors = vfbStoreColors;
++    if (!xmfbHardwarePlanesTest) {
++        pScreen->InstallColormap = vfbInstallColormap;
++        pScreen->StoreColors = vfbStoreColors;
++    }
+ 
+     miPointerInitialize(pScreen, &xmfbSpriteFuncs, &vfbPointerCursorFuncs, TRUE);
+ 
+@@ -1588,6 +1810,7 @@ vfbScreenInit(ScreenPtr pScreen, int argc, char **argv)
+     }
+ #ifdef HAS_SHM
+     if (xmfbHostDisplay && pScreen->myNum == 0) {
++        xmfbHostSetGpu(xmfbUseGlamor);
+         xmfbHostActive = xmfbHostOpen(xmfbHostDisplay, pvfb->width, pvfb->height,
+                                       pvfb->shmid,
+                                       (size_t) (pvfb->pfbMemory - (char *) pvfb->pXWDHeader),
+@@ -1597,6 +1820,19 @@ vfbScreenInit(ScreenPtr pScreen, int argc, char **argv)
+             return FALSE;
+     }
+ #endif
++    if (xmfbUseGlamor) {
++        if (!xmfbHostActive || !xmfbGpuOpen(xmfbHostDisplay, xmfbHostWindow(),
++                                           pvfb->width, pvfb->height))
++            FatalError("Xmfb: -glamor requires a working host GLX context\n");
++        if (!glamor_init(pScreen, GLAMOR_NO_DRI3))
++            FatalError("Xmfb: glamor initialization failed\n");
++        if (xmfbHardwarePlanesTest) {
++            pScreen->CreateScreenResources = xmfbHardwareScreenResources;
++            if (!glamor_mfbx_screen_init(pScreen)) FatalError("Xmfb: hardware plane harness failed\n");
++        } else pScreen->CopyWindow = xmfbCopyWindow;
++        if (!xmfbDri3Init(pScreen)) FatalError("Xmfb: DRI3 initialization failed\n");
++        xmfbHostSetGpu(TRUE);
++    }
+ 
+     return ret;
+ 
+diff --git a/hw/xmfb/hostwin.c b/hw/xmfb/hostwin.c
+index 5870468..c8f19d2 100644
+--- a/hw/xmfb/hostwin.c
++++ b/hw/xmfb/hostwin.c
+@@ -23,6 +23,7 @@
+ #include "exevents.h"
+ #include "xmfb.h"
+ 
++static Bool gpu_output;
+ static xcb_connection_t *conn;
+ static xcb_window_t win;
+ static xcb_gcontext_t gc;
+@@ -160,7 +161,7 @@ xmfbHostOpen(const char *display, int w, int h, int shmid, size_t offset,
+         if (seg)
+             xcb_shm_detach(conn, seg);
+         seg = xcb_generate_id(conn);
+-        xcb_shm_attach(conn, seg, shmid, 1);
++        if (!gpu_output) xcb_shm_attach(conn, seg, shmid, 1);
+         fb_w = w;
+         fb_h = h;
+         shm_offset = (uint32_t) offset;
+@@ -238,7 +239,7 @@ xmfbHostOpen(const char *display, int w, int h, int shmid, size_t offset,
+     xcb_create_gc(conn, gc, win, 0, NULL);
+ 
+     seg = xcb_generate_id(conn);
+-    xcb_shm_attach(conn, seg, shmid, 1);
++    if (!gpu_output) xcb_shm_attach(conn, seg, shmid, 1);
+     fb_w = w;
+     fb_h = h;
+     shm_offset = (uint32_t) offset;
+@@ -250,10 +251,13 @@ xmfbHostOpen(const char *display, int w, int h, int shmid, size_t offset,
+     return TRUE;
+ }
+ 
++uint32_t xmfbHostWindow(void) { return win; }
++void xmfbHostSetGpu(Bool enabled) { gpu_output = enabled; }
++
+ void
+ xmfbHostPresent(void)
+ {
+-    if (!conn)
++    if (!conn || gpu_output)
+         return;
+     xcb_shm_put_image(conn, win, gc, fb_w, fb_h, 0, 0, fb_w, fb_h, 0, 0, 24,
+                       XCB_IMAGE_FORMAT_Z_PIXMAP, 0, seg, shm_offset);
+diff --git a/hw/xmfb/meson.build b/hw/xmfb/meson.build
+index 21fd315..c129e78 100644
+--- a/hw/xmfb/meson.build
++++ b/hw/xmfb/meson.build
+@@ -2,6 +2,9 @@ srcs = [
+     'InitInput.c',
+     'InitOutput.c',
+     'hostwin.c',
++    'gpu.c',
++    'dri3.c',
++    '../../glamor/glamor_mfbx.c',
+     '../../mi/miinitext.c',
+     '../../mi/miinitext.h',
+ ]
+@@ -10,8 +13,10 @@ xmfb_server = executable(
+     'Xmfb',
+     srcs,
+     include_directories: inc,
+-    dependencies: [common_dep, dependency('xcb'), dependency('xcb-shm')],
++    dependencies: [common_dep, dependency('xcb'), dependency('xcb-shm'), dependency('x11'), dependency('libdrm'), epoxy_dep],
+     link_with: [
++        glamor,
++        glamor_egl_stubs,
+         libxserver_main,
+         libxserver_fb,
+         libxserver,
+diff --git a/hw/xmfb/xmfb.h b/hw/xmfb/xmfb.h
+index c0801de..ed0188b 100644
+--- a/hw/xmfb/xmfb.h
++++ b/hw/xmfb/xmfb.h
+@@ -6,6 +6,9 @@
+ Bool xmfbHostOpen(const char *display, int w, int h, int shmid, size_t offset,
+                   const char *title, Bool override, int x, int y);
+ void xmfbHostPresent(void);
++uint32_t xmfbHostWindow(void);
++void xmfbHostSetGpu(Bool enabled);
++Bool xmfbDri3Init(ScreenPtr screen);
+ void xmfbHostSetDevices(DeviceIntPtr ptr, DeviceIntPtr kbd);
+ 
+ #endif
+diff --git a/include/meson.build b/include/meson.build
+index bda84bd..0e084a5 100644
+--- a/include/meson.build
++++ b/include/meson.build
+@@ -368,7 +368,7 @@ xorg_data.set_quoted('XCONFIGDIR', 'xorg.conf.d')
+ xorg_data.set_quoted('DEFAULT_XDG_DATA_HOME', '.local/share')
+ xorg_data.set_quoted('DEFAULT_XDG_DATA_HOME_LOGDIR', 'xorg')
+ xorg_data.set_quoted('DEFAULT_LOGDIR', log_dir)
+-xorg_data.set_quoted('DEFAULT_LOGPREFIX', 'Xorg.')
++xorg_data.set_quoted('DEFAULT_LOGPREFIX', 'XFree86.')
+ xorg_data.set_quoted('DEFAULT_MODULE_PATH', join_paths(get_option('prefix'), module_dir))
+ xorg_data.set_quoted('DEFAULT_LIBRARY_PATH', join_paths(get_option('prefix'), get_option('libdir')))
+ xorg_data.set_quoted('__XSERVERNAME__', 'Xorg')
+diff --git a/meson_options.txt b/meson_options.txt
+index 536e15d..854a052 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -40,8 +40,8 @@ option('xkb_default_options', type: 'string')
+ 
+ option('fallback_input_driver', type: 'string', value: 'auto')
+ 
+-option('vendor_name', type: 'string', value: 'The X.Org Foundation')
+-option('vendor_name_short', type: 'string', value: 'X.Org')
++option('vendor_name', type: 'string', value: 'XFree86')
++option('vendor_name_short', type: 'string', value: 'XFree86')
+ option('vendor_web', type: 'string', value: 'http://wiki.x.org')
+ 
+ option('dtrace', type: 'boolean', value: false,
+diff --git a/mi/mivaltree.c b/mi/mivaltree.c
+index 84bfec0..fefd17a 100644
+--- a/mi/mivaltree.c
++++ b/mi/mivaltree.c
+@@ -216,17 +216,54 @@ miLayerDepthCompatible(int gcDepth, int drawDepth)
+            (gcDepth == 24 || gcDepth == 8) && (drawDepth == 24 || drawDepth == 8);
+ }
+ 
+-/*
+- * The per-layer visible regions of the top-level stacking context currently
+- * being validated.  A window whose layer differs from its parent's takes its
+- * clip from here (it belongs to the stacking of its own layer, not to its
+- * parent's) and, once placed, removes itself from the windows stacked below.
+- */
+-static RegionPtr *miLayerUnivGlobal = NULL;
+-
+ #define MI_LAYER(w) (miNumLayers > 1 && miWindowLayerProc ? \
+                      miWindowLayerProc(w) : 0)
+ 
++/* A window above us masks its own plane and higher planes. Lower planes
++ * remain drawable behind a transparent overlay. Include descendants: a
++ * mixed-depth subtree occupies more than its top window's plane. */
++static void
++miLayerSubtractTree(RegionPtr region, WindowPtr window, int layer)
++{
++    WindowPtr child;
++
++    if (!window->viewable)
++        return;
++    if (window->drawable.class == InputOutput &&
++        !TreatAsTransparent(window) && MI_LAYER(window) <= layer) {
++        RegionSubtract(region, region, &window->borderSize);
++        return;
++    }
++    for (child = window->firstChild; child; child = child->nextSib)
++        miLayerSubtractTree(region, child, layer);
++}
++
++/* Reconstruct the context even for validation starting inside a cross-plane
++ * subtree. Its parent's borderClip describes only the parent's plane. */
++static void
++miLayerBorderClip(WindowPtr window, RegionPtr region)
++{
++    WindowPtr ancestor, sibling;
++    int layer = MI_LAYER(window);
++
++    RegionCopy(region, &window->borderSize);
++    for (ancestor = window; ancestor->parent; ancestor = ancestor->parent) {
++        RegionIntersect(region, region, &ancestor->parent->winSize);
++        for (sibling = ancestor->parent->firstChild;
++             sibling && sibling != ancestor; sibling = sibling->nextSib)
++            miLayerSubtractTree(region, sibling, layer);
++    }
++}
++
++static void
++miLayerRemoveChildren(WindowPtr window, RegionPtr region)
++{
++    WindowPtr child;
++
++    for (child = window->firstChild; child; child = child->nextSib)
++        miLayerSubtractTree(region, child, MI_LAYER(window));
++}
++
+ static void
+ miComputeClips(WindowPtr pParent,
+                ScreenPtr pScreen,
+@@ -322,7 +359,7 @@ miComputeClips(WindowPtr pParent,
+     case VTUnmap:
+         break;
+     case VTMove:
+-        if ((oldVis == newVis) &&
++        if (miNumLayers == 1 && (oldVis == newVis) &&
+             ((oldVis == VisibilityFullyObscured) ||
+              (oldVis == VisibilityUnobscured))) {
+             pChild = pParent;
+@@ -427,49 +464,14 @@ miComputeClips(WindowPtr pParent,
+         RegionCopy(&pParent->borderClip, universe);
+ 
+     if (miNumLayers > 1 && pParent->firstChild && pParent->mapped) {
+-        RegionRec univ[MI_MAX_LAYERS];
+-        int l, pl = MI_LAYER(pParent), pass;
+-
+-        for (l = 0; l < miNumLayers; l++) {
+-            RegionNull(&univ[l]);
+-            RegionCopy(&univ[l], universe);
+-        }
+         RegionNull(&childUniverse);
+-        for (pass = 0; pass < 2; pass++)
+         for (pChild = pParent->firstChild; pChild; pChild = pChild->nextSib) {
+-            RegionPtr u;
+-            Bool cross;
+-
+-            if (!pChild->viewable)
+-                continue;
+-            l = MI_LAYER(pChild);
+-            if ((l == miBottomLayer) != (pass == 1))
+-                continue;
+-            cross = (l != pl) && miLayerUnivGlobal != NULL;
+-            u = cross ? miLayerUnivGlobal[l] : &univ[l];
+-            if (pChild->valdata) {
+-                RegionIntersect(&childUniverse, u, &pChild->borderSize);
+-                if (cross)
+-                    RegionIntersect(&childUniverse, &childUniverse, &pParent->winSize);
++            if (pChild->viewable && pChild->valdata) {
++                miLayerBorderClip(pChild, &childUniverse);
+                 miComputeClips(pChild, pScreen, &childUniverse, kind, exposed);
+             }
+-            if (!TreatAsTransparent(pChild)) {
+-                if (cross) {
+-                    RegionRec cut;
+-
+-                    RegionNull(&cut);
+-                    RegionIntersect(&cut, &pChild->borderSize, &pParent->winSize);
+-                    RegionSubtract(u, u, &cut);
+-                    RegionUninit(&cut);
+-                }
+-                else
+-                    RegionSubtract(u, u, &pChild->borderSize);
+-            }
+         }
+-        /* the parent only loses the space of children in its own layer */
+-        RegionCopy(universe, &univ[pl]);
+-        for (l = 0; l < miNumLayers; l++)
+-            RegionUninit(&univ[l]);
++        miLayerRemoveChildren(pParent, universe);
+         RegionUninit(&childUniverse);
+     }
+     else if ((pChild = pParent->firstChild) && pParent->mapped) {
+@@ -547,6 +549,14 @@ miComputeClips(WindowPtr pParent,
+         pParent->clipList = *universe;
+         *universe = tmp;
+     }
++    if (getenv("XMFB_TRACE_CLIP") && pParent->drawable.width >= 400)
++        ErrorF("MFBX clip: win %x depth %d %dx%d parent %x clip ext %d,%d-%d,%d rects %d\n",
++               (unsigned) pParent->drawable.id, pParent->drawable.depth,
++               pParent->drawable.width, pParent->drawable.height,
++               pParent->parent ? (unsigned) pParent->parent->drawable.id : 0,
++               RegionExtents(&pParent->clipList)->x1, RegionExtents(&pParent->clipList)->y1,
++               RegionExtents(&pParent->clipList)->x2, RegionExtents(&pParent->clipList)->y2,
++               RegionNumRects(&pParent->clipList));
+ 
+ #ifdef NOTDEF
+     RegionCopy(&pParent->clipList, universe);
+@@ -631,57 +641,21 @@ getBorderClip(WindowPtr pWin)
+ static int
+ miValidateTreeLayered(WindowPtr pParent, WindowPtr pChild, VTKind kind)
+ {
+-    RegionRec univ[MI_MAX_LAYERS];
+-    RegionPtr univp[MI_MAX_LAYERS];
+-    RegionPtr *savedGlobal = miLayerUnivGlobal;
+-    RegionRec childClip;
+-    RegionRec exposed;
++    RegionRec childClip, exposed, parentClip;
+     ScreenPtr pScreen = pParent->drawable.pScreen;
+     WindowPtr pWin;
+-    int l, pl = MI_LAYER(pParent), pass;
+-
+-    if (pChild == NullWindow)
+-        pChild = pParent->firstChild;
+ 
+     RegionNull(&childClip);
+     RegionNull(&exposed);
+-    for (l = 0; l < miNumLayers; l++) {
+-        RegionNull(&univ[l]);
+-        RegionCopy(&univ[l], &pParent->borderClip);
+-        RegionIntersect(&univ[l], &univ[l], &pParent->winSize);
+-        univp[l] = &univ[l];
+-    }
+-    /* siblings above pChild are untouched but still obscure their layer */
+-    for (pWin = pParent->firstChild; pWin && pWin != pChild; pWin = pWin->nextSib) {
+-        if (pWin->viewable && !TreatAsTransparent(pWin)) {
+-            l = MI_LAYER(pWin);
+-            RegionSubtract(&univ[l], &univ[l], &pWin->borderSize);
+-        }
+-    }
+-    /*
+-     * Two passes: everything else first (stacking order), the bottom layer
+-     * (underlay) last, so its windows and their children only get what the
+-     * other windows leave, whatever the X stacking order says.
+-     */
+-    for (pass = 0; pass < 2; pass++)
+-    for (pWin = pChild; pWin != NullWindow; pWin = pWin->nextSib) {
+-        if (pWin->viewable && ((MI_LAYER(pWin) == miBottomLayer) != (pass == 1)))
+-            continue;
+-        if (!pWin->viewable && pass == 1)
+-            continue;
++    RegionNull(&parentClip);
++    /* Visit every sibling. An unchanged sibling still contributes all the
++     * planes in its subtree to each marked window's reconstructed context. */
++    for (pWin = pParent->firstChild; pWin; pWin = pWin->nextSib) {
+         if (pWin->viewable) {
+-            l = MI_LAYER(pWin);
+             if (pWin->valdata) {
+-                RegionIntersect(&childClip, &univ[l], &pWin->borderSize);
+-                miLayerUnivGlobal = univp;
++                miLayerBorderClip(pWin, &childClip);
+                 miComputeClips(pWin, pScreen, &childClip, kind, &exposed);
+-                miLayerUnivGlobal = savedGlobal;
+             }
+-            else if (pWin->visibility == VisibilityNotViewable) {
+-                miTreeObscured(pWin);
+-            }
+-            if (!TreatAsTransparent(pWin))
+-                RegionSubtract(&univ[l], &univ[l], &pWin->borderSize);
+         }
+         else if (pWin->valdata) {
+             RegionEmpty(&pWin->clipList);
+@@ -691,26 +665,17 @@ miValidateTreeLayered(WindowPtr pParent, WindowPtr pChild, VTKind kind)
+             pWin->valdata = NULL;
+         }
+     }
+-    RegionUninit(&childClip);
+-
++    miLayerBorderClip(pParent, &parentClip);
++    RegionIntersect(&parentClip, &parentClip, &pParent->winSize);
++    miLayerRemoveChildren(pParent, &parentClip);
+     RegionNull(&pParent->valdata->after.exposed);
+     RegionNull(&pParent->valdata->after.borderExposed);
+-
+-    switch (kind) {
+-    case VTStack:
+-        break;
+-    default:
+-        RegionSubtract(&pParent->valdata->after.exposed,
+-                       &univ[pl], &pParent->clipList);
+-        /* fall through */
+-    case VTMap:
+-        RegionCopy(&pParent->clipList, &univ[pl]);
+-        pParent->drawable.serialNumber = NEXT_SERIAL_NUMBER;
+-        break;
+-    }
+-
+-    for (l = 0; l < miNumLayers; l++)
+-        RegionUninit(&univ[l]);
++    RegionSubtract(&pParent->valdata->after.exposed,
++                   &parentClip, &pParent->clipList);
++    RegionCopy(&pParent->clipList, &parentClip);
++    pParent->drawable.serialNumber = NEXT_SERIAL_NUMBER;
++    RegionUninit(&parentClip);
++    RegionUninit(&childClip);
+     RegionUninit(&exposed);
+     if (pScreen->ClipNotify)
+         (*pScreen->ClipNotify) (pParent, 0, 0);
+diff --git a/present/present_scmd.c b/present/present_scmd.c
+index 239055b..a23e1c0 100644
+--- a/present/present_scmd.c
++++ b/present/present_scmd.c
+@@ -21,6 +21,7 @@
+  */
+ 
+ #include "present_priv.h"
++#include "mi.h"
+ #include <misync.h>
+ #include <misyncstr.h>
+ #ifdef MONOTONIC_CLOCK
+@@ -78,6 +79,10 @@ present_check_flip(RRCrtcPtr            crtc,
+     if (reason)
+         *reason = PRESENT_FLIP_REASON_UNKNOWN;
+ 
++    /* A client buffer cannot replace scanout while other planes contribute. */
++    if (miNumLayers > 1)
++        return FALSE;
++
+     if (!screen_priv)
+         return FALSE;
+ 
+diff --git a/glamor/glamor_mfbx.c b/glamor/glamor_mfbx.c
+new file mode 100644
+index 0000000..c8c1b38
+--- /dev/null
++++ b/glamor/glamor_mfbx.c
+@@ -0,0 +1,570 @@
++/* SGI-style planes on a glamor hardware screen. The driver's screen pixmap
++ * remains the scanout target; windows draw into independent plane pixmaps. */
++#include "glamor_priv.h"
++#include "damage.h"
++#include "gcstruct.h"
++#include "propertyst.h"
++#include "colormapst.h"
++#include "micmap.h"
++#include "mi.h"
++#include <X11/Xatom.h>
++
++enum { UNDER, IMAGE, OVERLAY, POPUP, PLANES };
++typedef struct {
++    ScreenPtr screen;
++    PixmapPtr planes[PLANES], mask;
++    DamagePtr damage[PLANES];
++    VisualID visuals[PLANES];
++    ColormapPtr maps[PLANES];
++    uint32_t palette[PLANES][256];
++    Bool dirty, clips, close_wrapped, debug_scanout;
++    unsigned debug_frames;
++    XID capture_id;
++    PixmapPtr captured;
++    XID plane_ids[PLANES+1];
++    PixmapPtr captured_planes[PLANES+1];
++    GLuint program, vao, palette_texture;
++    int width, height;
++    CreateScreenResourcesProcPtr resources;
++    CreateWindowProcPtr create_window;
++    SetWindowPixmapProcPtr set_pixmap;
++    CopyWindowProcPtr copy_window;
++    ClipNotifyProcPtr clip_notify;
++    CreateColormapProcPtr create_colormap;
++    InstallColormapProcPtr install_colormap;
++    UninstallColormapProcPtr uninstall_colormap;
++    DestroyColormapProcPtr destroy_colormap;
++    StoreColorsProcPtr store_colors;
++    ScreenBlockHandlerProcPtr block;
++    CloseScreenProcPtr close;
++} MfbxScreen;
++static DevPrivateKeyRec mfbx_key;
++static MfbxScreen *mfbx(ScreenPtr s)
++{ return dixLookupPrivate(&s->devPrivates, &mfbx_key); }
++
++/* DRI export can promote a plane from texture-only to DRM-backed storage.
++ * Both retain a valid glamor FBO. The public texture-only accessor returns
++ * zero for DRM pixmaps, which would silently unbind the image plane. */
++static GLuint plane_texture(PixmapPtr pixmap)
++{
++    glamor_pixmap_private *priv=glamor_get_pixmap_private(pixmap);
++    return priv && priv->fbo ? priv->fbo->tex : 0;
++}
++
++static int window_layer(WindowPtr w)
++{
++    MfbxScreen *m;
++    int i;
++    while (w && w->parent && w->drawable.class != InputOutput) w=w->parent;
++    if (!w || !w->parent || !(m=mfbx(w->drawable.pScreen))) return IMAGE;
++    for (i=0;i<PLANES;i++)
++        if (i!=IMAGE && wVisual(w)==m->visuals[i]) return i;
++    return IMAGE;
++}
++static int map_layer(ColormapPtr c)
++{
++    MfbxScreen *m=mfbx(c->pScreen);
++    int i;
++    for(i=0;i<PLANES;i++) if(i!=IMAGE && c->pVisual->vid==m->visuals[i]) return i;
++    return -1;
++}
++static void refresh(MfbxScreen *m,int layer)
++{
++    int i;
++    for(i=0;i<256;i++) {
++        Pixel pixel=i; xrgb rgb;
++        if(m->maps[layer]) {
++            QueryColors(m->maps[layer],1,&pixel,&rgb,serverClient);
++            m->palette[layer][i]=((rgb.red>>8)<<16)|((rgb.green>>8)<<8)|(rgb.blue>>8);
++        } else m->palette[layer][i]=i?0xffffff:0;
++    }
++    m->dirty=TRUE;
++}
++static Bool create_colormap(ColormapPtr c)
++{
++    MfbxScreen *m=mfbx(c->pScreen);
++    Bool result;
++    c->pScreen->CreateColormap=m->create_colormap;
++    result=c->pScreen->CreateColormap(c);
++    m->create_colormap=c->pScreen->CreateColormap;
++    c->pScreen->CreateColormap=create_colormap;
++    if(result && map_layer(c)>=0) {
++        Pixel pixel=0,mask=0;
++        AllocColorCells(serverClient->index,c,1,0,FALSE,&pixel,&mask);
++    }
++    return result;
++}
++static void install_colormap(ColormapPtr c)
++{
++    MfbxScreen *m=mfbx(c->pScreen); int layer=map_layer(c);
++    if(layer<0) {
++        c->pScreen->InstallColormap=m->install_colormap;
++        c->pScreen->InstallColormap(c);
++        m->install_colormap=c->pScreen->InstallColormap;
++        c->pScreen->InstallColormap=install_colormap;
++        return;
++    }
++    m->maps[layer]=c;refresh(m,layer);
++}
++static void uninstall_colormap(ColormapPtr c)
++{
++    MfbxScreen *m=mfbx(c->pScreen); int layer=map_layer(c);
++    if(layer<0) {
++        c->pScreen->UninstallColormap=m->uninstall_colormap;
++        c->pScreen->UninstallColormap(c);
++        m->uninstall_colormap=c->pScreen->UninstallColormap;
++        c->pScreen->UninstallColormap=uninstall_colormap;
++        return;
++    }
++    if(m->maps[layer]==c) { m->maps[layer]=NULL;refresh(m,layer); }
++}
++static void destroy_colormap(ColormapPtr c)
++{
++    MfbxScreen *m=mfbx(c->pScreen); int layer=map_layer(c);
++    if(layer>=0 && m->maps[layer]==c) { m->maps[layer]=NULL;refresh(m,layer); }
++    if(m->destroy_colormap) {
++        c->pScreen->DestroyColormap=m->destroy_colormap;
++        c->pScreen->DestroyColormap(c);
++        m->destroy_colormap=c->pScreen->DestroyColormap;
++        c->pScreen->DestroyColormap=destroy_colormap;
++    }
++}
++static void store_colors(ColormapPtr c,int n,xColorItem *items)
++{
++    MfbxScreen *m=mfbx(c->pScreen); int layer=map_layer(c);
++    if(layer<0) {
++        c->pScreen->StoreColors=m->store_colors;
++        c->pScreen->StoreColors(c,n,items);
++        m->store_colors=c->pScreen->StoreColors;
++        c->pScreen->StoreColors=store_colors;
++        return;
++    }
++    if(m->maps[layer]==c)refresh(m,layer);
++}
++static void publish_capture(MfbxScreen *m)
++{
++    if (m->capture_id && m->screen->root) {
++        CARD32 id=m->capture_id;
++        Atom a=MakeAtom("_MFBX_SCANOUT_PIXMAP",20,TRUE);
++        dixChangeWindowProperty(serverClient,m->screen->root,a,XA_PIXMAP,32,
++                                PropModeReplace,1,&id,FALSE);
++        { CARD32 ids[PLANES+1];int i;
++          for(i=0;i<PLANES+1;i++)ids[i]=m->plane_ids[i];
++          a=MakeAtom("_MFBX_PLANE_PIXMAPS",19,TRUE);
++          dixChangeWindowProperty(serverClient,m->screen->root,a,XA_PIXMAP,32,
++                                  PropModeReplace,PLANES+1,ids,FALSE); }
++    }
++}
++static void capture_resource(MfbxScreen *m)
++{
++    ScreenPtr s=m->screen;PixmapPtr front=s->GetScreenPixmap(s);XID id;
++    int i;
++    if(!m->debug_scanout)return;
++    if(m->captured!=front) {
++        id=FakeClientID(0);front->refcnt++;
++        if(!AddResource(id,RT_PIXMAP,front)) {s->DestroyPixmap(front);return;}
++        if(m->capture_id)FreeResource(m->capture_id,RT_NONE);
++        m->capture_id=id;m->captured=front;
++    }
++    for(i=0;i<PLANES+1;i++) {
++        PixmapPtr pix=i<PLANES?m->planes[i]:m->mask;
++        if(!pix || m->captured_planes[i]==pix)continue;
++        id=FakeClientID(0);pix->refcnt++;
++        if(!AddResource(id,RT_PIXMAP,pix)) {s->DestroyPixmap(pix);continue;}
++        if(m->plane_ids[i])FreeResource(m->plane_ids[i],RT_NONE);
++        m->plane_ids[i]=id;m->captured_planes[i]=pix;
++    }
++    /* Publish only when resources change, not once per BlockHandler. */
++    if(s->root) {
++        Atom a=MakeAtom("_MFBX_PLANE_PIXMAPS",19,TRUE);
++        PropertyPtr property=NULL;
++        if(dixLookupProperty(&property,s->root,a,serverClient,DixReadAccess)!=Success ||
++           !property || property->size!=PLANES+1 ||
++           ((CARD32*)property->data)[0]!=m->plane_ids[0])publish_capture(m);
++    }
++}
++_X_EXPORT void glamor_mfbx_debug_scanout(ScreenPtr screen)
++{
++    MfbxScreen *m=mfbx(screen);
++    if(m) m->debug_scanout=TRUE;
++}
++static void publish(WindowPtr root)
++{
++    MfbxScreen *m=mfbx(root->drawable.pScreen);
++    CARD32 info[]={m->visuals[OVERLAY],1,0,1,m->visuals[POPUP],1,0,2,
++                   m->visuals[UNDER],0,0,(CARD32)-1};
++    Atom a=MakeAtom("SERVER_OVERLAY_VISUALS",22,TRUE);
++    dixChangeWindowProperty(serverClient,root,a,a,32,PropModeReplace,12,info,FALSE);
++    publish_capture(m);
++}
++static void set_pixmap(WindowPtr w,PixmapPtr pix)
++{
++    MfbxScreen *m=mfbx(w->drawable.pScreen);
++    if(w->drawable.class==InputOutput && w->redirectDraw==RedirectDrawNone &&
++       m->planes[window_layer(w)]) pix=m->planes[window_layer(w)];
++    m->set_pixmap(w,pix);
++}
++static Bool create_window(WindowPtr w)
++{
++    MfbxScreen *m=mfbx(w->drawable.pScreen);
++    Bool result=m->create_window(w);
++    if(result && w->drawable.class==InputOutput) {
++        if(m->planes[window_layer(w)]) set_pixmap(w,m->planes[window_layer(w)]);
++        if(!w->parent) publish(w);
++    }
++    return result;
++}
++static void clip_notify(WindowPtr w,int dx,int dy)
++{
++    MfbxScreen *m=mfbx(w->drawable.pScreen);
++    m->clips=m->dirty=TRUE;
++    if(m->debug_scanout && w->viewable && w->drawable.depth==8 && w->drawable.width>50)
++        ErrorF("MFBX indexed-window id=%x visual=%x cmap=%x bgstate=%d bgpixel=%lx size=%dx%d\n",
++               (unsigned)w->drawable.id,(unsigned)wVisual(w),(unsigned)wColormap(w),
++               w->backgroundState,(unsigned long)w->background.pixel,
++               w->drawable.width,w->drawable.height);
++    /* Xv's hardware ClipNotify wrapper also reinstalls itself. Preserve
++     * our outer hook so subsequent moves still invalidate plane coverage. */
++    if(m->clip_notify) {
++        w->drawable.pScreen->ClipNotify=m->clip_notify;
++        w->drawable.pScreen->ClipNotify(w,dx,dy);
++        m->clip_notify=w->drawable.pScreen->ClipNotify;
++        w->drawable.pScreen->ClipNotify=clip_notify;
++    }
++}
++static void copy_clips(WindowPtr w,RegionPtr clips)
++{
++    WindowPtr child;
++    if(!w->viewable)return;
++    if(w->drawable.class==InputOutput) {
++        RegionUnion(&clips[window_layer(w)],&clips[window_layer(w)],&w->borderClip);
++    }
++    for(child=w->firstChild;child;child=child->nextSib)copy_clips(child,clips);
++}
++static void copy_window(WindowPtr w,DDXPointRec old,RegionPtr source)
++{
++    MfbxScreen *m=mfbx(w->drawable.pScreen);
++    RegionRec clips[PLANES];int i,dx=old.x-w->drawable.x,dy=old.y-w->drawable.y;
++    for(i=0;i<PLANES;i++)RegionNull(&clips[i]);
++    copy_clips(w,clips);RegionTranslate(source,-dx,-dy);
++    for(i=0;i<PLANES;i++) {
++        DrawablePtr d=&m->planes[i]->drawable;
++        RegionIntersect(&clips[i],&clips[i],source);
++        miCopyRegion(d,d,NULL,&clips[i],dx,dy,glamor_copy,0,NULL);
++        RegionUninit(&clips[i]);
++    }
++    m->dirty=m->clips=TRUE;
++}
++static void fill(PixmapPtr pix,RegionPtr region,Pixel pixel)
++{
++    int n=RegionNumRects(region),i;BoxPtr boxes=RegionRects(region);
++    xRectangle *rects;GCPtr gc;ChangeGCVal value;
++    if(!n)return;
++    gc=GetScratchGC(pix->drawable.depth,pix->drawable.pScreen);
++    rects=xallocarray(n,sizeof(*rects));
++    if(!gc || !rects) { if(gc)FreeScratchGC(gc);free(rects);return; }
++    value.val=pixel;ChangeGC(NullClient,gc,GCForeground,&value);ValidateGC(&pix->drawable,gc);
++    for(i=0;i<n;i++) { rects[i].x=boxes[i].x1;rects[i].y=boxes[i].y1;
++        rects[i].width=boxes[i].x2-boxes[i].x1;rects[i].height=boxes[i].y2-boxes[i].y1; }
++    gc->ops->PolyFillRect(&pix->drawable,gc,n,rects);free(rects);FreeScratchGC(gc);
++}
++static void cover(WindowPtr w,RegionPtr regions)
++{
++    for(;w;w=w->nextSib) {
++        if(w->viewable && w->drawable.class==InputOutput) {
++            RegionRec border;int layer=window_layer(w);
++            RegionNull(&border);RegionSubtract(&border,&w->borderClip,&w->winSize);
++            RegionUnion(&regions[layer],&regions[layer],&w->clipList);
++            RegionUnion(&regions[layer],&regions[layer],&border);RegionUninit(&border);
++        }
++        if(w->firstChild)cover(w->firstChild,regions);
++    }
++}
++static void sweep(MfbxScreen *m)
++{
++    RegionRec regions[PLANES],whole,clear;int i;
++    BoxRec bounds={0,0,m->width,m->height};
++    RegionInit(&whole,&bounds,1);RegionNull(&clear);
++    for(i=0;i<PLANES;i++)RegionNull(&regions[i]);
++    cover(m->screen->root->firstChild,regions);
++    for(i=0;i<PLANES;i++) {
++        if(i!=IMAGE) { RegionSubtract(&clear,&whole,&regions[i]);fill(m->planes[i],&clear,0); }
++        RegionUninit(&regions[i]);
++    }
++    fill(m->mask,&whole,0);fill(m->mask,&m->screen->root->clipList,255);
++    RegionUninit(&clear);RegionUninit(&whole);m->clips=FALSE;
++}
++static void damage_report(DamagePtr damage,RegionPtr region,void *closure)
++{ ((MfbxScreen*)closure)->dirty=TRUE; }
++static void release_planes(MfbxScreen *m)
++{
++    int i;
++    for(i=0;i<PLANES;i++) {
++        if(m->damage[i]) { DamageUnregister(m->damage[i]);DamageDestroy(m->damage[i]);m->damage[i]=NULL; }
++        if(m->planes[i]) { m->screen->DestroyPixmap(m->planes[i]);m->planes[i]=NULL; }
++    }
++    if(m->mask) { m->screen->DestroyPixmap(m->mask);m->mask=NULL; }
++}
++static void rebind(WindowPtr w,MfbxScreen *m)
++{
++    for(;w;w=w->nextSib) { if(w->drawable.class==InputOutput)set_pixmap(w,m->planes[window_layer(w)]);
++        if(w->firstChild)rebind(w->firstChild,m); }
++}
++static Bool allocate_planes(MfbxScreen *m)
++{
++    ScreenPtr s=m->screen;PixmapPtr next[PLANES]={0},mask=NULL;int i;
++    RegionRec whole;BoxRec box={0,0,s->width,s->height};
++    for(i=0;i<PLANES;i++) {
++        next[i]=s->CreatePixmap(s,s->width,s->height,i==IMAGE?s->rootDepth:8,GLAMOR_CREATE_NO_LARGE);
++        if(!next[i] || !plane_texture(next[i]))goto fail;
++    }
++    mask=s->CreatePixmap(s,s->width,s->height,8,GLAMOR_CREATE_NO_LARGE);
++    if(!mask || !plane_texture(mask))goto fail;
++    RegionInit(&whole,&box,1);
++    for(i=0;i<PLANES;i++) {
++        fill(next[i],&whole,0);
++        if(m->planes[i]) {
++            GCPtr gc=GetScratchGC(next[i]->drawable.depth,s);
++            if(!gc) { RegionUninit(&whole);goto fail; }
++            ValidateGC(&next[i]->drawable,gc);
++            gc->ops->CopyArea(&m->planes[i]->drawable,&next[i]->drawable,gc,0,0,
++                MIN(m->width,s->width),MIN(m->height,s->height),0,0);
++            FreeScratchGC(gc);
++        }
++    }
++    fill(mask,&whole,0);RegionUninit(&whole);
++    /* Window pointers must be rebound before the old plane objects go away. */
++    { PixmapPtr old[PLANES];DamagePtr olddamage[PLANES];PixmapPtr oldmask=m->mask;
++      memcpy(old,m->planes,sizeof(old));memcpy(olddamage,m->damage,sizeof(olddamage));
++      memcpy(m->planes,next,sizeof(next));m->mask=mask;
++      if(s->root)rebind(s->root,m);
++      for(i=0;i<PLANES;i++) {
++        if(olddamage[i]) { DamageUnregister(olddamage[i]);DamageDestroy(olddamage[i]); }
++        if(old[i])s->DestroyPixmap(old[i]);
++        m->damage[i]=DamageCreate(damage_report,NULL,DamageReportNonEmpty,TRUE,s,m);
++        if(!m->damage[i])FatalError("MFBX: cannot track plane damage\n");
++        DamageRegister(&m->planes[i]->drawable,m->damage[i]);
++      }
++      if(oldmask)s->DestroyPixmap(oldmask);
++    }
++    m->width=s->width;m->height=s->height;m->dirty=m->clips=TRUE;
++    return TRUE;
++fail:
++    for(i=0;i<PLANES;i++)if(next[i])s->DestroyPixmap(next[i]);
++    if(mask)s->DestroyPixmap(mask);
++    return FALSE;
++}
++static GLuint compile_shader(GLenum type,const char *source)
++{
++    GLuint shader=glCreateShader(type);GLint ok;char log[1024];
++    glShaderSource(shader,1,&source,NULL);glCompileShader(shader);glGetShaderiv(shader,GL_COMPILE_STATUS,&ok);
++    if(ok)return shader;
++    glGetShaderInfoLog(shader,sizeof(log),NULL,log);ErrorF("MFBX shader: %s\n",log);glDeleteShader(shader);return 0;
++}
++static Bool init_compositor(MfbxScreen *m)
++{
++    const char *vs="#version 130\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2-1,0,1);}";
++    const char *fs="#version 130\nuniform sampler2D imagePlane,underPlane,overlayPlane,popupPlane,maskPlane,palette;out vec4 color;"
++        "vec3 pal(float v,int row){return texelFetch(palette,ivec2(int(floor(v*255+0.5)),row),0).rgb;}"
++        "void main(){ivec2 p=ivec2(gl_FragCoord.xy);vec3 c=texelFetch(imagePlane,p,0).rgb;"
++        "float u=texelFetch(underPlane,p,0).a,o=texelFetch(overlayPlane,p,0).a,q=texelFetch(popupPlane,p,0).a;"
++        "bool key=all(lessThan(abs(c-vec3(1,0,1)),vec3(0.001)));"
++        "if((texelFetch(maskPlane,p,0).a>0||key)&&u>0)c=pal(u,0);else if(key)c=vec3(0);"
++        "if(o>0)c=pal(o,2);if(q>0)c=pal(q,3);color=vec4(c,1);}";
++    GLuint v=compile_shader(GL_VERTEX_SHADER,vs),f=compile_shader(GL_FRAGMENT_SHADER,fs);GLint ok;
++    if(!v || !f) { if(v)glDeleteShader(v);if(f)glDeleteShader(f);return FALSE; }
++    m->program=glCreateProgram();glAttachShader(m->program,v);glAttachShader(m->program,f);
++    glLinkProgram(m->program);glDeleteShader(v);glDeleteShader(f);glGetProgramiv(m->program,GL_LINK_STATUS,&ok);
++    if(!ok)return FALSE;
++    glGenVertexArrays(1,&m->vao);glGenTextures(1,&m->palette_texture);
++    return TRUE;
++}
++static void debug_routes(MfbxScreen *m, WindowPtr w)
++{
++    for (; w; w=w->nextSib) {
++        if (w->viewable && w->drawable.class==InputOutput &&
++            w->redirectDraw==RedirectDrawNone &&
++            m->screen->GetWindowPixmap(w)!=m->planes[window_layer(w)])
++            ErrorF("MFBX route mismatch screen=%d window=%x visual=%x layer=%d pixmap=%p expected=%p\n",
++                   m->screen->myNum,(unsigned)w->drawable.id,(unsigned)wVisual(w),
++                   window_layer(w),m->screen->GetWindowPixmap(w),m->planes[window_layer(w)]);
++        if (w->firstChild) debug_routes(m,w->firstChild);
++    }
++}
++static void compose(MfbxScreen *m)
++{
++    ScreenPtr s=m->screen;PixmapPtr front=s->GetScreenPixmap(s);
++    glamor_pixmap_private *target=glamor_get_pixmap_private(front);
++    GLint oldprogram,oldvao,oldfb,oldread,oldactive,viewport[4],binding[6],unpack;
++    GLboolean blend,scissor,logic,color_mask[4];int i;
++    static const char *names[]={"underPlane","imagePlane","overlayPlane","popupPlane","maskPlane","palette"};
++    if(!target || !target->fbo || !target->fbo->fb)return;
++    if(m->clips)sweep(m);
++    glamor_make_current(glamor_get_screen_private(s));
++    glGetIntegerv(GL_CURRENT_PROGRAM,&oldprogram);glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&oldvao);
++    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&oldfb);glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&oldread);
++    glGetIntegerv(GL_ACTIVE_TEXTURE,&oldactive);glGetIntegerv(GL_VIEWPORT,viewport);
++    glGetIntegerv(GL_UNPACK_ALIGNMENT,&unpack);glGetBooleanv(GL_COLOR_WRITEMASK,color_mask);
++    blend=glIsEnabled(GL_BLEND);scissor=glIsEnabled(GL_SCISSOR_TEST);logic=glIsEnabled(GL_COLOR_LOGIC_OP);
++    for(i=0;i<6;i++) { glActiveTexture(GL_TEXTURE0+i);glGetIntegerv(GL_TEXTURE_BINDING_2D,&binding[i]); }
++    glBindFramebuffer(GL_FRAMEBUFFER,target->fbo->fb);glViewport(0,0,m->width,m->height);
++    glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);glDisable(GL_COLOR_LOGIC_OP);glColorMask(TRUE,TRUE,TRUE,TRUE);
++    glUseProgram(m->program);glBindVertexArray(m->vao);
++    for(i=0;i<6;i++) {
++        GLuint texture=i<PLANES?plane_texture(m->planes[i]):i==4?plane_texture(m->mask):m->palette_texture;
++        glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,texture);
++        glUniform1i(glGetUniformLocation(m->program,names[i]),i);
++    }
++    glPixelStorei(GL_UNPACK_ALIGNMENT,4);
++    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,256,PLANES,0,GL_BGRA,GL_UNSIGNED_BYTE,m->palette);
++    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
++    glDrawArrays(GL_TRIANGLES,0,3);
++    if(m->debug_scanout && m->debug_frames++<40) {
++        unsigned char pixel[4]={0}; GLenum error=glGetError();
++        glReadPixels(50,50,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
++        ErrorF("MFBX compose screen=%d frame=%u front=%p type=%d fbo=%u texture=%u size=%dx%d pixel=%02x%02x%02x%02x draw_error=%x read_error=%x\n",
++               s->myNum,m->debug_frames,front,target->type,target->fbo->fb,
++               target->fbo->tex,front->drawable.width,front->drawable.height,
++               pixel[0],pixel[1],pixel[2],pixel[3],error,glGetError());
++        if(m->debug_frames==30) {
++            GLint drawbuf,cull,depth,stencil,discard;
++            glGetIntegerv(GL_DRAW_BUFFER,&drawbuf);
++            cull=glIsEnabled(GL_CULL_FACE);depth=glIsEnabled(GL_DEPTH_TEST);
++            stencil=glIsEnabled(GL_STENCIL_TEST);discard=glIsEnabled(GL_RASTERIZER_DISCARD);
++            ErrorF("MFBX state screen=%d drawbuf=%x cull=%d depth=%d stencil=%d discard=%d\n",s->myNum,drawbuf,cull,depth,stencil,discard);
++            for(i=0;i<PLANES+1;i++) {
++                PixmapPtr pix=i<PLANES?m->planes[i]:m->mask;
++                glamor_pixmap_private *p=glamor_get_pixmap_private(pix);
++                unsigned char rgba[4]={0};
++                glBindFramebuffer(GL_READ_FRAMEBUFFER,p->fbo->fb);
++                glReadPixels(50,50,1,1,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
++                ErrorF("MFBX input screen=%d plane=%d type=%d tex=%u fbo=%u rgba=%02x%02x%02x%02x error=%x\n",
++                       s->myNum,i,p->type,p->fbo->tex,p->fbo->fb,rgba[0],rgba[1],rgba[2],rgba[3],glGetError());
++            }
++        }
++        debug_routes(m,s->root);
++    }
++    glUseProgram(oldprogram);glBindVertexArray(oldvao);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,oldfb);glBindFramebuffer(GL_READ_FRAMEBUFFER,oldread);
++    glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);glPixelStorei(GL_UNPACK_ALIGNMENT,unpack);
++    glColorMask(color_mask[0],color_mask[1],color_mask[2],color_mask[3]);
++    if(blend)glEnable(GL_BLEND);
++    if(scissor)glEnable(GL_SCISSOR_TEST);
++    if(logic)glEnable(GL_COLOR_LOGIC_OP);
++    for(i=0;i<6;i++){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,binding[i]);}glActiveTexture(oldactive);
++    for(i=0;i<PLANES;i++)DamageEmpty(m->damage[i]);
++    m->dirty=FALSE;
++    { RegionRec region;BoxRec box={0,0,m->width,m->height};RegionInit(&region,&box,1);
++      DamageDamageRegion(&front->drawable,&region);DamageRegionProcessPending(&front->drawable);RegionUninit(&region); }
++    glFlush();
++}
++_X_EXPORT uint32_t glamor_mfbx_compose(ScreenPtr screen)
++{
++    MfbxScreen *m=mfbx(screen);
++    if (!m || !m->planes[IMAGE]) return 0;
++    if (m->dirty && screen->root) compose(m);
++    return plane_texture(screen->GetScreenPixmap(screen));
++}
++static Bool close_screen(ScreenPtr s);
++static Bool resources(ScreenPtr s)
++{
++    MfbxScreen *m=mfbx(s);Bool result;
++    s->CreateScreenResources=m->resources;result=s->CreateScreenResources(s);
++    m->resources=s->CreateScreenResources;s->CreateScreenResources=resources;
++    if(!result)return FALSE;
++    {
++        PixmapPtr front=s->GetScreenPixmap(s);
++        glamor_pixmap_private *priv=front?glamor_get_pixmap_private(front):NULL;
++        if (!priv || !priv->fbo || !priv->fbo->fb || glamor_pixmap_priv_is_large(priv)) {
++            ErrorF("MFBX: driver scanout must be one GPU framebuffer\n");
++            return FALSE;
++        }
++    }
++    /* DamageSetup wraps CloseScreen after driver ScreenInit. Release our
++     * Damage objects before its CloseScreen frees the Damage screen private. */
++    if (!m->close_wrapped) {
++        m->close=s->CloseScreen;s->CloseScreen=close_screen;m->close_wrapped=TRUE;
++    }
++    if(!allocate_planes(m))return FALSE;
++    capture_resource(m);
++    return TRUE;
++}
++static void block(ScreenPtr s,void *timeout)
++{
++    MfbxScreen *m=mfbx(s);
++    if(m->planes[IMAGE] && s->root) {
++        if(m->width!=s->width || m->height!=s->height)
++            if(!allocate_planes(m))FatalError("MFBX: cannot resize hardware planes\n");
++        capture_resource(m);
++        if(m->dirty)compose(m);
++    }
++    s->BlockHandler=m->block;s->BlockHandler(s,timeout);m->block=s->BlockHandler;s->BlockHandler=block;
++}
++static Bool close_screen(ScreenPtr s)
++{
++    MfbxScreen *m=mfbx(s);CloseScreenProcPtr original=m->close;
++    glamor_make_current(glamor_get_screen_private(s));release_planes(m);
++    glDeleteProgram(m->program);glDeleteVertexArrays(1,&m->vao);glDeleteTextures(1,&m->palette_texture);
++    s->CreateScreenResources=m->resources;s->CreateWindow=m->create_window;s->SetWindowPixmap=m->set_pixmap;
++    s->CopyWindow=m->copy_window;s->ClipNotify=m->clip_notify;s->CreateColormap=m->create_colormap;
++    s->InstallColormap=m->install_colormap;s->UninstallColormap=m->uninstall_colormap;
++    s->DestroyColormap=m->destroy_colormap;s->StoreColors=m->store_colors;s->BlockHandler=m->block;s->CloseScreen=original;
++    dixSetPrivate(&s->devPrivates,&mfbx_key,NULL);free(m);
++    return original(s);
++}
++static void repair_colormap_visual(void *value,XID id,void *closure)
++{
++    ColormapPtr cmap=value;ScreenPtr screen=closure;int i;
++    if(cmap->pScreen!=screen)return;
++    for(i=0;i<screen->numVisuals;i++)
++        if(screen->visuals[i].vid==cmap->pVisual->vid) {
++            cmap->pVisual=&screen->visuals[i];return;
++        }
++}
++_X_EXPORT Bool glamor_mfbx_screen_init(ScreenPtr s)
++{
++    MfbxScreen *m;DepthPtr depth=NULL;VisualPtr visuals,old_visuals;VisualID *ids;int i,n;
++    static const int order[]={OVERLAY,POPUP,UNDER};
++    if(s->rootDepth!=24 || !dixPrivateKeyRegistered(&glamor_screen_private_key) ||
++       !glamor_get_screen_private(s)) { ErrorF("MFBX requires a depth-24 glamor screen\n");return FALSE; }
++    if(!dixRegisterPrivateKey(&mfbx_key,PRIVATE_SCREEN,0))return FALSE;
++    m=calloc(1,sizeof(*m));if(!m)return FALSE;m->screen=s;m->debug_scanout=getenv("MFBX_DEBUG_PLANES")!=NULL;
++    for(i=0;i<s->numDepths;i++)if(s->allowedDepths[i].depth==8)depth=&s->allowedDepths[i];
++    if(!depth) { free(m);ErrorF("MFBX: hardware screen has no depth-8 pixmap support\n");return FALSE; }
++    n=0;
++    for(i=0;i<s->numVisuals && n<3;i++)
++        if(s->visuals[i].nplanes==8 && s->visuals[i].class==PseudoColor)
++            m->visuals[order[n++]]=s->visuals[i].vid;
++    if(n==3) goto visuals_ready;
++    n=depth->numVids;
++    visuals=calloc(s->numVisuals+3,sizeof(*visuals));
++    if(!visuals){free(m);return FALSE;}
++    memcpy(visuals,s->visuals,s->numVisuals*sizeof(*visuals));
++    old_visuals=s->visuals;s->visuals=visuals;
++    FindClientResourcesByType(serverClient,RT_COLORMAP,repair_colormap_visual,s);
++    free(old_visuals);
++    ids=reallocarray(depth->vids,n+3,sizeof(*ids));if(!ids){free(m);return FALSE;}depth->vids=ids;
++    for(i=0;i<3;i++) {
++        VisualPtr v=&s->visuals[s->numVisuals+i];memset(v,0,sizeof(*v));
++        v->vid=FakeClientID(0);v->class=PseudoColor;v->bitsPerRGBValue=8;v->ColormapEntries=256;v->nplanes=8;
++        depth->vids[n+i]=v->vid;m->visuals[order[i]]=v->vid;
++    }
++    depth->numVids+=3;s->numVisuals+=3;
++visuals_ready:
++    glamor_make_current(glamor_get_screen_private(s));
++    if(!init_compositor(m)){free(m);return FALSE;}
++    dixSetPrivate(&s->devPrivates,&mfbx_key,m);
++    for(i=0;i<PLANES;i++)refresh(m,i);
++#define WRAP(field,member,fn) do { m->member=s->field;s->field=fn; } while(0)
++    WRAP(CreateScreenResources,resources,resources);WRAP(CreateWindow,create_window,create_window);
++    WRAP(SetWindowPixmap,set_pixmap,set_pixmap);WRAP(CopyWindow,copy_window,copy_window);
++    WRAP(ClipNotify,clip_notify,clip_notify);WRAP(CreateColormap,create_colormap,create_colormap);
++    WRAP(InstallColormap,install_colormap,install_colormap);WRAP(UninstallColormap,uninstall_colormap,uninstall_colormap);
++    WRAP(DestroyColormap,destroy_colormap,destroy_colormap);WRAP(StoreColors,store_colors,store_colors);
++    WRAP(BlockHandler,block,block);
++#undef WRAP
++    miNumLayers=PLANES;miImageLayer=IMAGE;miBottomLayer=UNDER;miWindowLayerProc=window_layer;
++    s->maxInstalledCmaps=PLANES;
++    ErrorF("MFBX: hardware glamor planes enabled on screen %d\n",s->myNum);
++    return TRUE;
++}
+diff --git a/hw/xmfb/dri3.c b/hw/xmfb/dri3.c
+new file mode 100644
+index 0000000..6345c04
+--- /dev/null
++++ b/hw/xmfb/dri3.c
+@@ -0,0 +1,66 @@
++#ifdef HAVE_DIX_CONFIG_H
++#include <dix-config.h>
++#endif
++#include <unistd.h>
++#include <limits.h>
++#include "scrnintstr.h"
++#include "dri3.h"
++#include "glamor.h"
++#include "gpu.h"
++#include "xmfb.h"
++
++static int open_client(ClientPtr client,ScreenPtr screen,RRProviderPtr provider,int *fd)
++{
++    *fd=xmfbGpuRenderFd();
++    return *fd<0?BadAlloc:Success;
++}
++
++static PixmapPtr pixmap_from_fd(ScreenPtr screen,int fd,CARD16 w,CARD16 h,
++                                CARD16 stride,CARD8 depth,CARD8 bpp)
++{
++    PixmapPtr pixmap;
++    uint32_t texture;
++    if ((depth!=24 && depth!=32) || bpp!=32 || !w || !h || stride<(uint32_t)w*4)
++        return NULL;
++    texture=xmfbGpuImportFd(fd,w,h,stride,depth);
++    if(!texture)return NULL;
++    pixmap=screen->CreatePixmap(screen,0,0,depth,GLAMOR_CREATE_NO_LARGE);
++    if(!pixmap)return NULL;
++    /*
++     * Size the pixmap first: glamor_set_pixmap_type() records the pixmap's
++     * bounds, and recording them while it is still 0x0 leaves them empty, so
++     * every later download (GetImage, fallbacks) skips all pixels.
++     */
++    if(!screen->ModifyPixmapHeader(pixmap,w,h,depth,bpp,stride,NULL)) {
++        screen->DestroyPixmap(pixmap);return NULL;
++    }
++    glamor_set_pixmap_type(pixmap, GLAMOR_TEXTURE_DRM);
++    if(!glamor_set_pixmap_texture(pixmap,texture)) {
++        screen->DestroyPixmap(pixmap);return NULL;
++    }
++    return pixmap;
++}
++
++static int fd_from_pixmap(ScreenPtr screen,PixmapPtr pixmap,CARD16 *stride,CARD32 *size)
++{
++    uint32_t texture=glamor_get_pixmap_texture(pixmap);
++    int bytes,offset,fd;
++    if(!texture)return -1;
++    fd=xmfbGpuExportFd(texture,&bytes,&offset);
++    if(fd<0)return -1;
++    if(offset || bytes<=0 || bytes>UINT16_MAX){close(fd);return -1;}
++    *stride=bytes;*size=(uint32_t)bytes*pixmap->drawable.height;
++    return fd;
++}
++
++Bool xmfbDri3Init(ScreenPtr screen)
++{
++    static const dri3_screen_info_rec info={
++        .version=1,.open_client=open_client,
++        .pixmap_from_fd=pixmap_from_fd,.fd_from_pixmap=fd_from_pixmap
++    };
++    int fd=xmfbGpuRenderFd();
++    if(fd<0){ErrorF("Xmfb GPU: no render node for DRI3\n");return FALSE;}
++    close(fd);
++    return dri3_screen_init(screen,&info);
++}
+diff --git a/hw/xmfb/gpu.c b/hw/xmfb/gpu.c
+new file mode 100644
+index 0000000..4b5a258
+--- /dev/null
++++ b/hw/xmfb/gpu.c
+@@ -0,0 +1,230 @@
++/* Host GLX is deliberately isolated from X-server types, like Xephyr's GLX
++ * backend. Glamor and presentation use shared textures in separate contexts. */
++#include <stdlib.h>
++#include <stdio.h>
++#include <string.h>
++#include <X11/Xlib.h>
++#include <X11/Xutil.h>
++#include <epoxy/gl.h>
++#include <epoxy/egl.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <drm_fourcc.h>
++#include "gpu.h"
++#ifndef EGL_DRM_RENDER_NODE_FILE_EXT
++#define EGL_DRM_RENDER_NODE_FILE_EXT 0x3377
++#endif
++
++static Display *display;
++static EGLDisplay egl_display;
++static EGLContext render_context, present_context;
++static EGLSurface drawable;
++static GLuint program, vao, palette_texture, cursor_texture, output_texture, output_fbo;
++static int width, height;
++
++static GLuint shader(GLenum type, const char *source)
++{
++    GLint ok;
++    GLuint object = glCreateShader(type);
++    glShaderSource(object, 1, &source, NULL); glCompileShader(object);
++    glGetShaderiv(object, GL_COMPILE_STATUS, &ok);
++    if (!ok) {
++        char log[2048]; glGetShaderInfoLog(object, sizeof(log), NULL, log);
++        fprintf(stderr, "Xmfb GPU shader: %s\n", log);
++        glDeleteShader(object); return 0;
++    }
++    return object;
++}
++
++int xmfbGpuOpen(const char *name, uint32_t window, int w, int h)
++{
++    XWindowAttributes attributes;
++    EGLConfig *configs, config = NULL;
++    int count, i;
++    GLuint vs, fs;
++    GLint ok;
++    const char *vertex = "#version 130\n"
++        "void main(){ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);"
++        "gl_Position=vec4(p*2.0-1.0,0,1); }\n";
++    const char *fragment = "#version 130\n"
++        "uniform sampler2D imagePlane,underPlane,overlayPlane,popupPlane,maskPlane,palette,cursorImage;"
++        "uniform vec2 extent,cursorPosition,cursorSize; out vec4 color;"
++        "vec3 pal(float v,int row){return texelFetch(palette,ivec2(int(floor(v*255.0+0.5)),row),0).rgb;}"
++        "void main(){vec2 p=vec2(gl_FragCoord.x,extent.y-gl_FragCoord.y);vec2 t=p/extent;"
++        "vec3 c=texture(imagePlane,t).rgb;float u=texture(underPlane,t).a;"
++        "float o=texture(overlayPlane,t).a;float q=texture(popupPlane,t).a;"
++        "bool key=all(lessThan(abs(c-vec3(1,0,1)),vec3(0.001)));"
++        "if((texture(maskPlane,t).a>0.0||key)&&u>0.0)c=pal(u,0);else if(key)c=vec3(0);"
++        "if(o>0.0)c=pal(o,2);if(q>0.0)c=pal(q,3);"
++        "vec2 cp=p-cursorPosition;"
++        "if(all(greaterThanEqual(cp,vec2(0)))&&all(lessThan(cp,cursorSize))){"
++        "vec4 s=texelFetch(cursorImage,ivec2(cp),0);c=s.rgb+c*(1.0-s.a);}"
++        "color=vec4(c,1);}\n";
++    display = XOpenDisplay(name);
++    if (!display || !XGetWindowAttributes(display, window, &attributes)) return 0;
++    egl_display = eglGetDisplay((EGLNativeDisplayType)display);
++    if (egl_display == EGL_NO_DISPLAY || !eglInitialize(egl_display,NULL,NULL) ||
++        !eglBindAPI(EGL_OPENGL_API)) return 0;
++    eglGetConfigs(egl_display,NULL,0,&count);
++    configs=calloc(count,sizeof(*configs));
++    if (!configs) return 0;
++    eglGetConfigs(egl_display,configs,count,&count);
++    for(i=0;i<count;i++) {
++        EGLint visual, surfaces, renderable;
++        eglGetConfigAttrib(egl_display,configs[i],EGL_NATIVE_VISUAL_ID,&visual);
++        eglGetConfigAttrib(egl_display,configs[i],EGL_SURFACE_TYPE,&surfaces);
++        eglGetConfigAttrib(egl_display,configs[i],EGL_RENDERABLE_TYPE,&renderable);
++        if ((VisualID)visual==XVisualIDFromVisual(attributes.visual) &&
++            (surfaces&EGL_WINDOW_BIT) && (renderable&EGL_OPENGL_BIT)) {config=configs[i];break;}
++    }
++    free(configs);
++    if (!config) return 0;
++    drawable=eglCreateWindowSurface(egl_display,config,(EGLNativeWindowType)window,NULL);
++    render_context=eglCreateContext(egl_display,config,EGL_NO_CONTEXT,NULL);
++    present_context=eglCreateContext(egl_display,config,render_context,NULL);
++    if (drawable==EGL_NO_SURFACE || render_context==EGL_NO_CONTEXT ||
++        present_context==EGL_NO_CONTEXT ||
++        !eglMakeCurrent(egl_display,drawable,drawable,present_context)) return 0;
++    fprintf(stderr,"Xmfb GPU: renderer=%s vendor=%s version=%s EGL=%s\n",
++            glGetString(GL_RENDERER),glGetString(GL_VENDOR),glGetString(GL_VERSION),
++            eglQueryString(egl_display,EGL_VERSION));
++    eglSwapInterval(egl_display,0);
++    vs=shader(GL_VERTEX_SHADER,vertex);fs=shader(GL_FRAGMENT_SHADER,fragment);
++    if (!vs || !fs) return 0;
++    program=glCreateProgram();glAttachShader(program,vs);glAttachShader(program,fs);
++    glLinkProgram(program);glDeleteShader(vs);glDeleteShader(fs);
++    glGetProgramiv(program,GL_LINK_STATUS,&ok);
++    if(!ok)return 0;
++    glGenVertexArrays(1,&vao);glBindVertexArray(vao);
++    glGenTextures(1,&palette_texture);glBindTexture(GL_TEXTURE_2D,palette_texture);
++    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,256,4,0,GL_BGRA,GL_UNSIGNED_BYTE,NULL);
++    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
++    glGenTextures(1,&cursor_texture);
++    glGenTextures(1,&output_texture);glBindTexture(GL_TEXTURE_2D,output_texture);
++    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
++    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
++    glGenFramebuffers(1,&output_fbo);glBindFramebuffer(GL_FRAMEBUFFER,output_fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,output_texture,0);
++    if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)return 0;
++    width=w;height=h;
++    eglMakeCurrent(egl_display,drawable,drawable,render_context);
++    return 1;
++}
++
++void xmfbGpuPresent(const uint32_t planes[4], uint32_t mask,
++                    const uint32_t palettes[4][256],
++                    const uint32_t *cursor,int cw,int ch,int cx,int cy,
++                    uint32_t *readback,int stride)
++{
++    static const char *samplers[]={"underPlane","imagePlane","overlayPlane","popupPlane","maskPlane","palette","cursorImage"};
++    GLuint textures[7]={planes[0],planes[1],planes[2],planes[3],mask,palette_texture,cursor_texture};
++    int i;
++    glFlush(); /* publish glamor commands before the shared presentation context */
++    eglMakeCurrent(egl_display,drawable,drawable,present_context);
++    glBindFramebuffer(GL_FRAMEBUFFER,output_fbo);glViewport(0,0,width,height);
++    glDisable(GL_SCISSOR_TEST);glDisable(GL_BLEND);glDisable(GL_COLOR_LOGIC_OP);
++    glUseProgram(program);glBindVertexArray(vao);
++    for(i=0;i<7;i++){
++        glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,textures[i]);
++        glUniform1i(glGetUniformLocation(program,samplers[i]),i);
++    }
++    glActiveTexture(GL_TEXTURE5);glBindTexture(GL_TEXTURE_2D,palette_texture);
++    glTexSubImage2D(GL_TEXTURE_2D,0,0,0,256,4,GL_BGRA,GL_UNSIGNED_BYTE,palettes);
++    glActiveTexture(GL_TEXTURE6);glBindTexture(GL_TEXTURE_2D,cursor_texture);
++    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,cw?cw:1,ch?ch:1,0,GL_BGRA,GL_UNSIGNED_BYTE,cursor);
++    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
++    glUniform2f(glGetUniformLocation(program,"extent"),width,height);
++    glUniform2f(glGetUniformLocation(program,"cursorPosition"),cx,cy);
++    glUniform2f(glGetUniformLocation(program,"cursorSize"),cw,ch);
++    glDrawArrays(GL_TRIANGLES,0,3);
++    if(readback){
++        uint32_t *pixels=malloc((size_t)width*height*4);
++        if(pixels){
++            glReadPixels(0,0,width,height,GL_BGRA,GL_UNSIGNED_BYTE,pixels);
++            for(i=0;i<height;i++)memcpy(readback+(size_t)i*stride,pixels+(size_t)(height-1-i)*width,(size_t)width*4);
++            free(pixels);
++        }
++    }
++    glBindFramebuffer(GL_READ_FRAMEBUFFER,output_fbo);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
++    glBlitFramebuffer(0,0,width,height,0,0,width,height,GL_COLOR_BUFFER_BIT,GL_NEAREST);
++    eglSwapBuffers(egl_display,drawable);
++    eglMakeCurrent(egl_display,drawable,drawable,render_context);
++}
++
++void xmfbGpuClose(void)
++{
++    if(!display)return;
++    eglMakeCurrent(egl_display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
++    if(present_context)eglDestroyContext(egl_display,present_context);
++    if(render_context)eglDestroyContext(egl_display,render_context);
++    if(drawable)eglDestroySurface(egl_display,drawable);
++    eglTerminate(egl_display);
++    XCloseDisplay(display);display=NULL;
++}
++
++int xmfbGpuRenderFd(void)
++{
++    EGLAttrib device;
++    const char *node = NULL;
++    if (epoxy_has_egl_extension(EGL_NO_DISPLAY,"EGL_EXT_device_query") &&
++        eglQueryDisplayAttribEXT(egl_display,EGL_DEVICE_EXT,&device)) {
++        if (epoxy_has_egl_extension(EGL_NO_DISPLAY,"EGL_EXT_device_enumeration"))
++            node=eglQueryDeviceStringEXT((EGLDeviceEXT)device,EGL_DRM_RENDER_NODE_FILE_EXT);
++    }
++    if (!node) return -1;
++    return open(node,O_RDWR|O_CLOEXEC);
++}
++
++uint32_t xmfbGpuImportFd(int fd,int w,int h,int stride,int depth)
++{
++    EGLint attributes[]={EGL_WIDTH,w,EGL_HEIGHT,h,EGL_LINUX_DRM_FOURCC_EXT,
++        depth==32?DRM_FORMAT_ARGB8888:DRM_FORMAT_XRGB8888,
++        EGL_DMA_BUF_PLANE0_FD_EXT,fd,EGL_DMA_BUF_PLANE0_OFFSET_EXT,0,
++        EGL_DMA_BUF_PLANE0_PITCH_EXT,stride,EGL_NONE};
++    EGLImageKHR image;
++    GLuint texture;
++    if (depth!=24 && depth!=32) return 0;
++    eglMakeCurrent(egl_display,drawable,drawable,render_context);
++    image=eglCreateImageKHR(egl_display,EGL_NO_CONTEXT,EGL_LINUX_DMA_BUF_EXT,NULL,attributes);
++    if(image==EGL_NO_IMAGE_KHR)return 0;
++    glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);
++    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
++    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D,image);
++    eglDestroyImageKHR(egl_display,image);
++    return texture;
++}
++
++int xmfbGpuExportFd(uint32_t texture,int *stride,int *offset)
++{
++    EGLint attributes[]={EGL_GL_TEXTURE_LEVEL_KHR,0,EGL_NONE};
++    EGLImageKHR image;
++    int fd=-1;
++    if(!epoxy_has_egl_extension(egl_display,"EGL_MESA_image_dma_buf_export"))return -1;
++    eglMakeCurrent(egl_display,drawable,drawable,render_context);
++    image=eglCreateImageKHR(egl_display,render_context,EGL_GL_TEXTURE_2D_KHR,
++                             (EGLClientBuffer)(uintptr_t)texture,attributes);
++    if(image==EGL_NO_IMAGE_KHR)return -1;
++    if(!eglExportDMABUFImageMESA(egl_display,image,&fd,stride,offset))fd=-1;
++    eglDestroyImageKHR(egl_display,image);
++    return fd;
++}
++
++/* Harness for the hardware adapter: its composed scanout pixmap is already RGB. */
++void xmfbGpuPresentOutput(uint32_t texture, uint32_t *readback, int stride)
++{
++    static GLuint blank;
++    static const uint32_t palettes[4][256];
++    uint32_t zero=0, planes[4];
++    if (!blank) {
++        glGenTextures(1,&blank);glBindTexture(GL_TEXTURE_2D,blank);
++        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,&zero);
++        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
++    }
++    planes[0]=blank;planes[1]=texture;planes[2]=blank;planes[3]=blank;
++    xmfbGpuPresent(planes,blank,palettes,NULL,0,0,0,0,readback,stride);
++}
+diff --git a/hw/xmfb/gpu.h b/hw/xmfb/gpu.h
+new file mode 100644
+index 0000000..4cf43e4
+--- /dev/null
++++ b/hw/xmfb/gpu.h
+@@ -0,0 +1,14 @@
++#ifndef XMFB_GPU_H
++#define XMFB_GPU_H
++#include <stdint.h>
++int xmfbGpuOpen(const char *display, uint32_t window, int width, int height);
++void xmfbGpuPresent(const uint32_t planes[4], uint32_t mask,
++                    const uint32_t palettes[4][256],
++                    const uint32_t *cursor, int cw, int ch, int cx, int cy,
++                    uint32_t *readback, int stride);
++void xmfbGpuClose(void);
++int xmfbGpuRenderFd(void);
++uint32_t xmfbGpuImportFd(int fd,int w,int h,int stride,int depth);
++int xmfbGpuExportFd(uint32_t texture,int *stride,int *offset);
++void xmfbGpuPresentOutput(uint32_t texture, uint32_t *readback, int stride);
++#endif

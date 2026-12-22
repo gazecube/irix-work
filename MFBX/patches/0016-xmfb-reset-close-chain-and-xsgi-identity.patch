@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000016 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Sat, 24 Oct 2026 00:00:00 +0000
+Subject: [PATCH 16/16] xmfb: chain reset teardown and brand server Xsgi
+
+Xmfb's plane CloseScreen hook must destroy its plane pixmaps and then call
+fbCloseScreen. Leaving the callback chain unterminated makes later screen
+wrappers retain a null close callback and the server segfaults on SIGHUP/reset.
+
+Build and install the server as Xsgi, report Xsgi as vendor/name, and retain
+Xorg and X as compatibility symlinks for existing launch configurations.
+---
+ hw/xmfb/InitOutput.c                   | 12 ++++++++++--
+ hw/xfree86/common/xf86Init.c           |  2 +-
+ hw/xfree86/meson.build                 | 10 ++++++----
+ include/meson.build                    |  8 ++++----
+ meson.build                            |  2 +-
+ meson_options.txt                      |  4 ++--
+ 6 files changed, 24 insertions(+), 14 deletions(-)
+
+diff --git a/hw/xmfb/InitOutput.c b/hw/xmfb/InitOutput.c
+index 0000000..0000000 100644
+--- a/hw/xmfb/InitOutput.c
++++ b/hw/xmfb/InitOutput.c
+@@ -105,5 +105,6 @@ typedef struct {
+     Pixel whitePixel;
+     unsigned int lineBias;
+     CloseScreenProcPtr closeScreen;
++    CloseScreenProcPtr planeCloseScreen;
+ 
+     /* MFBX planes: image is depth 24 / 32bpp, the others 8-bit PseudoColor with
+@@ -1608,4 +1609,9 @@ xmfbCloseScreenPlanes(ScreenPtr pScreen)
+             (*pScreen->DestroyPixmap) (pvfb->planePix[l]);
+         pvfb->planePix[l] = NULL;
+     }
+-    return TRUE;
++    if (pvfb->gpuRootMask) {
++        (*pScreen->DestroyPixmap) (pvfb->gpuRootMask);
++        pvfb->gpuRootMask = NULL;
++    }
++    /* Keep the DDX/fb CloseScreen chain intact across xdm server resets. */
++    return pvfb->planeCloseScreen ? pvfb->planeCloseScreen(pScreen) : TRUE;
+@@ -1754,7 +1760,10 @@ vfbScreenInit(ScreenPtr pScreen, int argc, char **argv)
+             ShmRegisterFbFuncs(pScreen);
+ #endif
+             pScreen->minInstalledCmaps = 1;
+             pScreen->maxInstalledCmaps = XL_COUNT;
++            /* The layer DDX replaces fbSetupScreen's fbCloseScreen below.
++             * Keep that real cleanup routine as the bottom of our wrapper. */
++            pvfb->planeCloseScreen = fbCloseScreen;
+             pScreen->CloseScreen = xmfbCloseScreenPlanes;
+             pScreen->CreateScreenResources = xmfbCreateScreenResources;
+             pScreen->CreateWindow = xmfbCreateWindow;
+diff --git a/hw/xfree86/common/xf86Init.c b/hw/xfree86/common/xf86Init.c
+index 0000000..0000000 100644
+--- a/hw/xfree86/common/xf86Init.c
++++ b/hw/xfree86/common/xf86Init.c
+@@ -114,3 +114,3 @@ xf86PrintBanner(void)
+ {
+-    xf86ErrorFVerb(0, "\nX.Org X Server %d.%d.%d",
++    xf86ErrorFVerb(0, "\nXsgi X Server %d.%d.%d",
+                    XORG_VERSION_MAJOR, XORG_VERSION_MINOR, XORG_VERSION_PATCH);
+diff --git a/hw/xfree86/meson.build b/hw/xfree86/meson.build
+index 0000000..0000000 100644
+--- a/hw/xfree86/meson.build
++++ b/hw/xfree86/meson.build
+@@ -95,1 +95,1 @@ e = executable(
+-    'Xorg',
++    'Xsgi',
+@@ -140,5 +140,7 @@ meson.add_install_script(
+ meson.add_install_script(
+     'sh', '-c',
+-    'ln -fs Xorg @0@@1@'.format(
++    'ln -fs Xsgi @0@@1@ && ln -fs Xsgi @0@@2@ && ln -fs Xsgi @0@@3@'.format(
+         '${DESTDIR}',
+-        join_paths(get_option('prefix'), get_option('bindir'), 'X')))
++        join_paths(get_option('prefix'), get_option('bindir'), 'X'),
++        join_paths(get_option('prefix'), get_option('bindir'), 'Xorg'),
++        join_paths(get_option('prefix'), get_option('bindir'), 'Xsgi')))
+diff --git a/include/meson.build b/include/meson.build
+index 0000000..0000000 100644
+--- a/include/meson.build
++++ b/include/meson.build
+@@ -315,2 +315,2 @@ conf_data.set('XORGSERVER', build_xorg ? '1' : false)
+ conf_data.set_quoted('XCONFIGFILE', 'xorg.conf')
+-conf_data.set_quoted('__XSERVERNAME__', 'Xorg')
++conf_data.set_quoted('__XSERVERNAME__', 'Xsgi')
+@@ -365,6 +365,6 @@ xorg_data.set_quoted('DEFAULT_XDG_DATA_HOME', '.local/share')
+-xorg_data.set_quoted('DEFAULT_XDG_DATA_HOME_LOGDIR', 'xorg')
++xorg_data.set_quoted('DEFAULT_XDG_DATA_HOME_LOGDIR', 'xsgi')
+ xorg_data.set_quoted('DEFAULT_LOGDIR', log_dir)
+-xorg_data.set_quoted('DEFAULT_LOGPREFIX', 'XFree86.')
++xorg_data.set_quoted('DEFAULT_LOGPREFIX', 'Xsgi.')
+ xorg_data.set_quoted('DEFAULT_MODULE_PATH', join_paths(get_option('prefix'), module_dir))
+ xorg_data.set_quoted('DEFAULT_LIBRARY_PATH', join_paths(get_option('prefix'), get_option('libdir')))
+-xorg_data.set_quoted('__XSERVERNAME__', 'Xorg')
++xorg_data.set_quoted('__XSERVERNAME__', 'Xsgi')
+diff --git a/meson.build b/meson.build
+index 0000000..0000000 100644
+--- a/meson.build
++++ b/meson.build
+@@ -617,1 +617,1 @@ manpage_config = configuration_data()
+-manpage_config.set('xservername', 'Xorg')
++manpage_config.set('xservername', 'Xsgi')
+diff --git a/meson_options.txt b/meson_options.txt
+index 0000000..0000000 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -40,2 +40,2 @@ option('xkb_default_options', type: 'string')
+-option('vendor_name', type: 'string', value: 'XFree86')
+-option('vendor_name_short', type: 'string', value: 'XFree86')
++option('vendor_name', type: 'string', value: 'Xsgi')
++option('vendor_name_short', type: 'string', value: 'Xsgi')
+*** End Patch

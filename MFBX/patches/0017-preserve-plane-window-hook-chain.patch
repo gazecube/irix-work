@@ -1,0 +1,34 @@
+--- a/glamor/glamor_mfbx.c
++++ b/glamor/glamor_mfbx.c
+@@ -199,15 +199,27 @@
+ }
+ static void set_pixmap(WindowPtr w,PixmapPtr pix)
+ {
+-    MfbxScreen *m=mfbx(w->drawable.pScreen);
++    ScreenPtr s=w->drawable.pScreen;
++    MfbxScreen *m=mfbx(s);
+     if(w->drawable.class==InputOutput && w->redirectDraw==RedirectDrawNone &&
+        m->planes[window_layer(w)]) pix=m->planes[window_layer(w)];
+-    m->set_pixmap(w,pix);
++    /* Damage and DRI2 unwrap and reinstall this screen hook themselves.
++     * Keep our routing wrapper outermost after calling through that chain;
++     * otherwise the first reassignment removes plane routing permanently. */
++    s->SetWindowPixmap=m->set_pixmap;
++    s->SetWindowPixmap(w,pix);
++    m->set_pixmap=s->SetWindowPixmap;
++    s->SetWindowPixmap=set_pixmap;
+ }
+ static Bool create_window(WindowPtr w)
+ {
+-    MfbxScreen *m=mfbx(w->drawable.pScreen);
+-    Bool result=m->create_window(w);
++    ScreenPtr s=w->drawable.pScreen;
++    MfbxScreen *m=mfbx(s);
++    Bool result;
++    s->CreateWindow=m->create_window;
++    result=s->CreateWindow(w);
++    m->create_window=s->CreateWindow;
++    s->CreateWindow=create_window;
+     if(result && w->drawable.class==InputOutput) {
+         if(m->planes[window_layer(w)]) set_pixmap(w,m->planes[window_layer(w)]);
+         if(!w->parent) publish(w);

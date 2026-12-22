@@ -1,0 +1,59 @@
+diff --git a/src/drmmode_display.c b/src/drmmode_display.c
+index 91f8b4e..ddca3ec 100644
+--- a/src/drmmode_display.c
++++ b/src/drmmode_display.c
+@@ -776,15 +776,20 @@ drmmode_crtc_scanout_update(xf86CrtcPtr crtc, DisplayModePtr mode,
+ 					     drmmode_screen_damage_destroy,
+ 					     DamageReportRawRegion,
+ 					     TRUE, screen, drmmode_crtc);
+-			DamageRegister(&screen->root->drawable,
+-				       drmmode_crtc->scanout_damage);
++		} else {
++			DamageUnregister(drmmode_crtc->scanout_damage);
+ 		}
++		/* Track the composed scanout source, which can differ from the
++		 * root window's drawing pixmap on a multi-plane screen. Rebind
++		 * on modesets so a replacement screen pixmap is tracked too. */
++		DamageRegister(&screen->GetScreenPixmap(screen)->drawable,
++			       drmmode_crtc->scanout_damage);
+ 
+ 		*fb = radeon_pixmap_get_fb(drmmode_crtc->scanout[scanout_id].pixmap);
+ 		*x = *y = 0;
+ 
+ 		if (radeon_scanout_do_update(crtc, scanout_id,
+-					     screen->GetWindowPixmap(screen->root),
++					     screen->GetScreenPixmap(screen),
+ 					     extents)) {
+ 			RegionEmpty(DamageRegion(drmmode_crtc->scanout_damage));
+ 			radeon_finish(scrn, drmmode_crtc->scanout[scanout_id].bo);
+@@ -917,7 +922,7 @@ drmmode_set_mode_major(xf86CrtcPtr crtc, DisplayModePtr mode,
+ 		}
+ 
+ 		if (!fb)
+-			fb = radeon_pixmap_get_fb(pScreen->GetWindowPixmap(pScreen->root));
++			fb = radeon_pixmap_get_fb(pScreen->GetScreenPixmap(pScreen));
+ 		if (!fb) {
+ 			fb = radeon_fb_create(pScrn, pRADEONEnt->fd,
+ 					      pScrn->virtualX, pScrn->virtualY,
+diff --git a/src/radeon_kms.c b/src/radeon_kms.c
+index 833d481..918149b 100644
+--- a/src/radeon_kms.c
++++ b/src/radeon_kms.c
+@@ -1050,7 +1050,7 @@ radeon_scanout_update_handler(xf86CrtcPtr crtc, uint32_t frame, uint64_t usec,
+ 	!drmmode_crtc->flip_pending &&
+ 	drmmode_crtc->dpms_mode == DPMSModeOn) {
+ 	if (radeon_scanout_do_update(crtc, drmmode_crtc->scanout_id,
+-				     screen->GetWindowPixmap(screen->root),
++				     screen->GetScreenPixmap(screen),
+ 				     region->extents)) {
+ 	    radeon_cs_flush_indirect(crtc->scrn);
+ 	    RegionEmpty(region);
+@@ -1156,7 +1156,7 @@ radeon_scanout_flip(ScreenPtr pScreen, RADEONInfoPtr info,
+ 
+     scanout_id = drmmode_crtc->scanout_id ^ 1;
+     if (!radeon_scanout_do_update(xf86_crtc, scanout_id,
+-				  pScreen->GetWindowPixmap(pScreen->root),
++				  pScreen->GetScreenPixmap(pScreen),
+ 				  region->extents))
+ 	return;
+ 
