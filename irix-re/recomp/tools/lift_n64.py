@@ -1330,6 +1330,8 @@ def swap_data(img):
                 j = i
                 while j < n and nm_swap.is_text(b, j):
                     j += 1
+                if j == i and a % 4 == 0 and b[i] in (7, 8, 0x1b, 0x7f) and b[i + 1:i + 4] == b'\0\0\0':
+                    strs[i:i + 4] = b'\1' * 4   # what a key sends: BEL, BS, ESC, DEL on its own
                 if i < j < n and b[j] == 0 and (j - i >= 2 or b[i + 1:(i | 3) + 1].count(0) == (i | 3) - i):
                     strs[i:j + 1] = b'\1' * (j + 1 - i)
         i = 0
