@@ -112,5 +112,5 @@ IRIX and its programs belong to their owners. The build takes them from your own
 
 ## License
 
-Copyright 2026 Gary Zipperer. Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Some files belong to others and
-are exempt: [LICENSING.md](LICENSING.md) lists them. Files of IRIX are not part of this repository.
+Copyright 2026 Gary Zipperer, as far as copyright applies; much of the code was written by AI models under Gary Zipperer's direction.
+Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Some files belong to others and are exempt: [LICENSING.md](LICENSING.md) lists them. Files of IRIX are not part of this repository.
