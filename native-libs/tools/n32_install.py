@@ -55,6 +55,7 @@ PROGS = {
     'makeIconVisuals': '/usr/lib/desktop/makeIconVisuals',
     'preallocColors': '/usr/lib/desktop/preallocColors',
     'telldesktop': '/usr/lib/desktop/telldesktop',
+    'outputd': '/usr/lib/desktop/outputd',
     'makeDotDesktop': '/usr/lib/desktop/makeDotDesktop',
     'newer': '/usr/lib/desktop/newer',
     'setPowerSaver': '/usr/lib/desktop/setPowerSaver',
