@@ -98,3 +98,39 @@ int lift_elf_tag(uint64_t file, uint64_t tag, uint64_t u1, uint64_t u2)
     }
     return 0;
 }
+
+/* rld's _RLD_LIST names libraries to load before a program's own ("a.so:b.so:DEFAULT"); ld.so has LD_PRELOAD for that.
+   haven picks the O32 or the N32 build of its helper by the kind of program: there is only one kind now. */
+static void rld_list(const char *list)
+{
+    char out[4096] = "", *all = strdup(list), *save = NULL, *f;
+    for (f = all ? strtok_r(all, ":", &save) : NULL; f; f = strtok_r(NULL, ":", &save)) {
+        const char *base = strrchr(f, '/');
+        char n32[1024];
+        if (!strcmp(f, "DEFAULT")) continue;
+        if (!strncmp(f, "/usr/lib/X11/savers/modules/", 28)) { snprintf(n32, sizeof n32, "/usr/lib32/savers/modules/%s", f + 28); f = n32; base = strrchr(f, '/'); }
+        if (base && access(f, R_OK)) f = (char *)base + 1;           /* not installed yet: next to our libraries */
+        if (strlen(out) + strlen(f) + 2 < sizeof out) { if (*out) strcat(out, ":"); strcat(out, f); }
+    }
+    free(all);
+    if (*out) setenv("LD_PRELOAD", out, 1); else unsetenv("LD_PRELOAD");
+}
+
+int irix_putenv(char *s)
+{
+    if (!strncmp(s, "_RLD_LIST=", 10)) rld_list(s + 10);
+    else if (!strncmp(s, "_RLDN32_LIST=", 13)) rld_list(s + 13);
+    return putenv(s);
+}
+
+/* haven looks into the file of a screen saver for the bit that says N32, to choose its helper library: true for our programs too */
+int lift_elf_n32(uint64_t path)
+{
+    unsigned char h[52];
+    int fd = path ? open((const char *)(uintptr_t)path, O_RDONLY) : -1, ok;
+    if (fd < 0) return 0;
+    ok = read(fd, h, sizeof h) == sizeof h && !memcmp(h, ELFMAG, SELFMAG) && h[EI_CLASS] == ELFCLASS32 &&
+         (h[EI_DATA] == ELFDATA2LSB || (elf_n(h + 36, 4, 0) & 0x20));
+    close(fd);
+    return ok;
+}

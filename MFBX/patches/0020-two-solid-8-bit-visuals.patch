@@ -1,0 +1,126 @@
+Two 8-bit visuals for ordinary windows: in the overlay plane, but pixel 0 covers what is below like any other.
+SGI's hardware could show colour numbers in every window, and IRIS GL starts each window that way; it wants one visual with
+double buffering and one without.  They are not listed in SERVER_OVERLAY_VISUALS.  Test: MFBX/tests/solid_visuals.py
+
+--- a/glamor/glamor_mfbx.c
++++ b/glamor/glamor_mfbx.c
+@@ -20,6 +20,10 @@
+     PixmapPtr tables[PLANES];
+     DamagePtr damage[PLANES];
+     VisualID visuals[PLANES];
++    /* Two more 8-bit visuals for ordinary windows, in the overlay plane but with a solid pixel 0: SGI's hardware could show
++     * colour numbers in any window.  Not listed in SERVER_OVERLAY_VISUALS.  Two, because IRIS GL wants one with double
++     * buffering and one without (see native-libs/nativemem/gl/index.c). */
++    VisualID solid[2];
+     ColormapPtr maps[ROWS];
+     uint32_t palette[ROWS][256];
+     Bool palette_dirty;
+@@ -58,6 +62,7 @@
+     return priv && priv->fbo ? priv->fbo->tex : 0;
+ }
+ 
++static Bool is_solid(MfbxScreen *m,VisualID v) { return v==m->solid[0] || v==m->solid[1]; }
+ static int window_layer(WindowPtr w)
+ {
+     MfbxScreen *m;
+@@ -66,24 +71,26 @@
+     if (!w || !w->parent || !(m=mfbx(w->drawable.pScreen))) return IMAGE;
+     for (i=0;i<PLANES;i++)
+         if (i!=IMAGE && wVisual(w)==m->visuals[i]) return i;
+-    return IMAGE;
++    return is_solid(m,wVisual(w)) ? OVERLAY : IMAGE;
+ }
+ static int map_layer(ColormapPtr c)
+ {
+     MfbxScreen *m=mfbx(c->pScreen);
+     int i;
+     for(i=0;i<PLANES;i++) if(i!=IMAGE && c->pVisual->vid==m->visuals[i]) return i;
+-    return -1;
++    return is_solid(m,c->pVisual->vid) ? OVERLAY : -1;
+ }
++/* The top byte of a palette entry says whether the pixel covers what is below: all but pixel 0, and that one too for a solid visual. */
+ static void refresh(MfbxScreen *m,int row)
+ {
+-    int i;
++    int i;Bool solid=m->maps[row] && is_solid(m,m->maps[row]->pVisual->vid);
+     for(i=0;i<256;i++) {
+         Pixel pixel=i; xrgb rgb;
+         if(m->maps[row]) {
+             QueryColors(m->maps[row],1,&pixel,&rgb,serverClient);
+             m->palette[row][i]=((rgb.red>>8)<<16)|((rgb.green>>8)<<8)|(rgb.blue>>8);
+         } else m->palette[row][i]=i?0xffffff:0;
++        if(i || solid)m->palette[row][i]|=0xff000000;
+     }
+     m->dirty=m->palette_dirty=TRUE;
+ }
+@@ -120,7 +127,7 @@
+     result=c->pScreen->CreateColormap(c);
+     m->create_colormap=c->pScreen->CreateColormap;
+     c->pScreen->CreateColormap=create_colormap;
+-    if(result && map_layer(c)>=0) {
++    if(result && map_layer(c)>=0 && !is_solid(m,c->pVisual->vid)) {
+         Pixel pixel=0,mask=0;
+         AllocColorCells(serverClient->index,c,1,0,FALSE,&pixel,&mask);
+     }
+@@ -346,7 +353,8 @@
+     for(i=0;i<PLANES;i++)RegionNull(&regions[i]);
+     cover(m,m->screen->root->firstChild,regions);
+     for(i=0;i<PLANES;i++) {
+-        if(i!=IMAGE) { RegionSubtract(&clear,&whole,&regions[i]);fill(m->planes[i],&clear,0); }
++        if(i!=IMAGE) { RegionSubtract(&clear,&whole,&regions[i]);fill(m->planes[i],&clear,0);
++            fill(m->tables[i],&clear,0); }
+         RegionUninit(&regions[i]);
+     }
+     fill(m->mask,&whole,0);fill(m->mask,&m->screen->root->clipList,255);
+@@ -435,7 +443,7 @@
+         "float u=texelFetch(underPlane,p,0).a,o=texelFetch(overlayPlane,p,0).a,q=texelFetch(popupPlane,p,0).a;"
+         "bool key=all(lessThan(abs(c-vec3(1,0,1)),vec3(0.001)));"
+         "if((texelFetch(maskPlane,p,0).a>0||key)&&u>0)c=pal(u,underTable);else if(key)c=vec3(0);"
+-        "if(o>0)c=pal(o,overlayTable);if(q>0)c=pal(q,popupTable);color=vec4(c,1);}";
++        "vec4 x=texelFetch(palette,ivec2(idx(o),idx(texelFetch(overlayTable,p,0).a)),0);if(x.a>0)c=x.rgb;if(q>0)c=pal(q,popupTable);color=vec4(c,1);}";
+     GLuint v=compile_shader(GL_VERTEX_SHADER,vs),f=compile_shader(GL_FRAGMENT_SHADER,fs);GLint ok;
+     if(!v || !f) { if(v)glDeleteShader(v);if(f)glDeleteShader(f);return FALSE; }
+     m->program=glCreateProgram();glAttachShader(m->program,v);glAttachShader(m->program,f);
+@@ -597,32 +605,33 @@
+ _X_EXPORT Bool glamor_mfbx_screen_init(ScreenPtr s)
+ {
+     MfbxScreen *m;DepthPtr depth=NULL;VisualPtr visuals,old_visuals;VisualID *ids;int i,n;
+-    static const int order[]={OVERLAY,POPUP,UNDER};
++    VisualID *place[5];
+     if(s->rootDepth!=24 || !dixPrivateKeyRegistered(&glamor_screen_private_key) ||
+        !glamor_get_screen_private(s)) { ErrorF("MFBX requires a depth-24 glamor screen\n");return FALSE; }
+     if(!dixRegisterPrivateKey(&mfbx_key,PRIVATE_SCREEN,0))return FALSE;
+     m=calloc(1,sizeof(*m));if(!m)return FALSE;m->screen=s;m->debug_scanout=getenv("MFBX_DEBUG_PLANES")!=NULL;
++    place[0]=&m->visuals[OVERLAY];place[1]=&m->visuals[POPUP];place[2]=&m->visuals[UNDER];place[3]=&m->solid[0];place[4]=&m->solid[1];
+     for(i=0;i<s->numDepths;i++)if(s->allowedDepths[i].depth==8)depth=&s->allowedDepths[i];
+     if(!depth) { free(m);ErrorF("MFBX: hardware screen has no depth-8 pixmap support\n");return FALSE; }
+     n=0;
+-    for(i=0;i<s->numVisuals && n<3;i++)
++    for(i=0;i<s->numVisuals && n<5;i++)
+         if(s->visuals[i].nplanes==8 && s->visuals[i].class==PseudoColor)
+-            m->visuals[order[n++]]=s->visuals[i].vid;
+-    if(n==3) goto visuals_ready;
++            *place[n++]=s->visuals[i].vid;
++    if(n==5) goto visuals_ready;
+     n=depth->numVids;
+-    visuals=calloc(s->numVisuals+3,sizeof(*visuals));
++    visuals=calloc(s->numVisuals+5,sizeof(*visuals));
+     if(!visuals){free(m);return FALSE;}
+     memcpy(visuals,s->visuals,s->numVisuals*sizeof(*visuals));
+     old_visuals=s->visuals;s->visuals=visuals;
+     FindClientResourcesByType(serverClient,RT_COLORMAP,repair_colormap_visual,s);
+     free(old_visuals);
+-    ids=reallocarray(depth->vids,n+3,sizeof(*ids));if(!ids){free(m);return FALSE;}depth->vids=ids;
+-    for(i=0;i<3;i++) {
++    ids=reallocarray(depth->vids,n+5,sizeof(*ids));if(!ids){free(m);return FALSE;}depth->vids=ids;
++    for(i=0;i<5;i++) {
+         VisualPtr v=&s->visuals[s->numVisuals+i];memset(v,0,sizeof(*v));
+         v->vid=FakeClientID(0);v->class=PseudoColor;v->bitsPerRGBValue=8;v->ColormapEntries=256;v->nplanes=8;
+-        depth->vids[n+i]=v->vid;m->visuals[order[i]]=v->vid;
++        depth->vids[n+i]=v->vid;*place[i]=v->vid;
+     }
+-    depth->numVids+=3;s->numVisuals+=3;
++    depth->numVids+=5;s->numVisuals+=5;
+ visuals_ready:
+     glamor_make_current(glamor_get_screen_private(s));
+     if(!init_compositor(m)){free(m);return FALSE;}

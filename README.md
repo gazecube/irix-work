@@ -98,7 +98,7 @@ Around it, made for this project:
 | how | MIPS to C to i386, little-endian memory, the host's Xlib and libc behind a thin layer | MIPS to C to x86_64, big-endian guest memory, bridges for every call |
 | a program | a normal i386 executable | a runner with a 100 MB runtime |
 | build | `make` | CMake in `irix-re/recomp` |
-| translator | `irix-re/recomp/tools/lift_n64.py`, `lift64_mem.h`, `n64_*.py`, `elf_n32.py` | everything else in `irix-re/recomp/tools` |
+| translator ([guide](irix-re/recomp/tools/README.md)) | `irix-re/recomp/tools/lift_n64.py`, `lift64_mem.h`, `n64_*.py`, `elf_n32.py` | everything else in `irix-re/recomp/tools` |
 | C library | `native-libs/nativemem/shim`, `audio`, `gl`, `irixsrc` | `irix-re/recomp/runtime` (except `IrixKernelInfo.c`, which both use) |
 | install | `make install` | `install-arch.sh`, `desktop-integration/install-irix.sh`, `install-native.sh`, `install-session-support.sh` |
 | session | `desktop-integration/xsession/sgi-session` | `irix-desktop-session`, `irix-xdm-*`, `irix-session.sh.in` |

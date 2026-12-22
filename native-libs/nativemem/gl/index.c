@@ -1,0 +1,352 @@
+/*
+ * Colour index mode for a host OpenGL without it.
+ *
+ * On SGI's hardware every window could hold colour numbers instead of colours, and IRIS GL starts each window that way.  Today's
+ * OpenGL has no such visuals.  Here the 8-bit PseudoColor visuals of the X server (MFBX has them as real planes) are offered as
+ * colour index visuals.  A context for one draws into an off-screen RGB buffer, with the
+ * colour number as the red value; what is shown goes to the window as 8-bit pixels, and the X server applies the colour map.
+ * So colour map animation, logic operations and shading between colour numbers work as they did.
+ *
+ * Part of the libGL.so of gen_libgl.py: the functions here take the place of the plain jumps to the host's.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <GL/gl.h>
+#include <GL/glx.h>
+#include <X11/Xutil.h>
+#include <X11/Xatom.h>
+#include <string.h>
+
+extern void *gl_real(const char *name);
+#define REAL(name) ({ static __typeof__(&name) f_; if (!f_) f_ = (__typeof__(&name))gl_real(#name); f_; })
+
+struct ci {                                 /* a colour index context */
+    struct ci *next;
+    GLXContext ctx;
+    GLXFBConfig config;
+    Display *d;
+    Window win;
+    GLXPbuffer buf;
+    unsigned w, h;
+    GC gc;
+    XVisualInfo vis;
+    int dirty;
+};
+static struct ci *all, *cur;                /* cur: the current context, if it is one of ours */
+static float current_index = 1;
+
+/* ---- visuals ---- */
+static int is_ci(const XVisualInfo *v) { return v && v->class == PseudoColor && v->depth == 8; }
+
+/* What a visual is for.  The planes above and below are listed in a property of the server, with their layer.  The 8-bit visuals
+ * that are not listed are the ones for ordinary windows (MFBX: "solid"): IRIS GL looks for one with double buffering and one
+ * without, so every second one says that it has none. */
+static int purpose(Display *d, const XVisualInfo *v, int *twice)
+{
+    static struct { VisualID id; int layer, twice; } known[16];
+    static Display *of;
+    static int count;
+    int i;
+    if (of != d) {
+        Atom type, a = XInternAtom(d, "SERVER_OVERLAY_VISUALS", True);
+        unsigned long n = 0, more, *p = NULL, k;
+        XVisualInfo want, *l;
+        int fmt, m = 0, plain = 0;
+        of = d;
+        count = 0;
+        want.screen = v->screen; want.depth = 8; want.class = PseudoColor;
+        if (a) XGetWindowProperty(d, RootWindow(d, v->screen), a, 0, 4096, False, a, &type, &fmt, &n, &more, (unsigned char **)&p);
+        l = XGetVisualInfo(d, VisualScreenMask | VisualDepthMask | VisualClassMask, &want, &m);
+        for (i = 0; i < m && count < 16; i++, count++) {
+            known[count].id = l[i].visualid;
+            known[count].layer = known[count].twice = 0;
+            for (k = 0; k + 3 < n && p[k] != l[i].visualid; k += 4) ;
+            if (k + 3 < n) known[count].layer = (int)p[k + 3];
+            else known[count].twice = !(plain++ & 1);
+        }
+        if (p) XFree(p);
+        if (l) XFree(l);
+    }
+    for (i = 0; i < count && known[i].id != v->visualid; i++) ;
+    *twice = i < count && known[i].twice;
+    return i < count ? known[i].layer : 0;
+}
+
+int glXGetConfig(Display *d, XVisualInfo *v, int attr, int *val)
+{
+    int twice, layer;
+    if (!is_ci(v)) return REAL(glXGetConfig)(d, v, attr, val);
+    layer = purpose(d, v, &twice);
+    switch (attr) {
+    case GLX_USE_GL: *val = layer >= 0; break;
+    case GLX_DOUBLEBUFFER: *val = twice; break;
+    case GLX_BUFFER_SIZE: *val = 8; break;
+    case GLX_DEPTH_SIZE: *val = layer ? 0 : 24; break;
+    case GLX_STENCIL_SIZE: *val = layer ? 0 : 8; break;
+    case GLX_LEVEL: *val = layer; break;
+    case GLX_TRANSPARENT_TYPE: *val = layer > 0 ? GLX_TRANSPARENT_INDEX : GLX_NONE; break;
+    default: *val = 0;                      /* no RGBA, no colour bits, no stereo, no accumulation, no samples */
+    }
+    return 0;
+}
+
+/* ---- contexts ---- */
+/* A context starts with the byte order of its machine; the pictures of IRIX programs come in SGI's (shim/irixlibc_gl.inc). */
+static GLXContext fresh[8];
+static GLXContext born(GLXContext c)
+{
+    unsigned i;
+    for (i = 0; c && i < 8; i++) if (!fresh[i]) { fresh[i] = c; break; }
+    return c;
+}
+static void first_use(GLXContext c)
+{
+    unsigned i;
+    for (i = 0; c && i < 8; i++)
+        if (fresh[i] == c) {
+            fresh[i] = NULL;
+            REAL(glPixelStorei)(GL_UNPACK_SWAP_BYTES, 1);
+            REAL(glPixelStorei)(GL_PACK_SWAP_BYTES, 1);
+        }
+}
+
+static struct ci *find(GLXContext c)
+{
+    struct ci *p;
+    for (p = all; p && p->ctx != c; p = p->next) ;
+    return p;
+}
+
+GLXContext glXCreateContext(Display *d, XVisualInfo *v, GLXContext share, Bool direct)
+{
+    static const int want[] = { GLX_DRAWABLE_TYPE, GLX_PBUFFER_BIT, GLX_RENDER_TYPE, GLX_RGBA_BIT, GLX_DOUBLEBUFFER, True, GLX_RED_SIZE, 8, GLX_GREEN_SIZE, 8,
+                                GLX_BLUE_SIZE, 8, GLX_DEPTH_SIZE, 16, GLX_STENCIL_SIZE, 1, None };
+    struct ci *p;
+    GLXFBConfig *l;
+    int n = 0;
+    if (!is_ci(v)) return born(REAL(glXCreateContext)(d, v, share, direct));
+    if (!(l = REAL(glXChooseFBConfig)(d, v->screen, want, &n)) || !n || !(p = calloc(1, sizeof *p))) return NULL;
+    p->config = l[0];
+    XFree(l);
+    p->d = d;
+    p->vis = *v;
+    if (!(p->ctx = REAL(glXCreateNewContext)(d, p->config, GLX_RGBA_TYPE, share, direct))) { free(p); return NULL; }
+    p->next = all;
+    all = p;
+    return born(p->ctx);
+}
+
+static void drop_buffer(struct ci *p)
+{
+    if (p->buf) REAL(glXDestroyPbuffer)(p->d, p->buf);
+    if (p->gc) XFreeGC(p->d, p->gc);
+    p->buf = 0;
+    p->gc = 0;
+}
+
+/* an off-screen buffer as large as the window; returns whether it is a new one */
+static int fit(struct ci *p)
+{
+    Window root;
+    int x, y;
+    unsigned w = 0, h = 0, b, depth;
+    if (!XGetGeometry(p->d, p->win, &root, &x, &y, &w, &h, &b, &depth) || (p->buf && w == p->w && h == p->h)) return 0;
+    drop_buffer(p);
+    {
+        int size[] = { GLX_PBUFFER_WIDTH, (int)w, GLX_PBUFFER_HEIGHT, (int)h, GLX_PRESERVED_CONTENTS, True, None };
+        p->buf = REAL(glXCreatePbuffer)(p->d, p->config, size);
+    }
+    p->gc = XCreateGC(p->d, p->win, 0, NULL);
+    p->w = w;
+    p->h = h;
+    return 1;
+}
+
+Bool glXMakeCurrent(Display *d, GLXDrawable w, GLXContext c)
+{
+    struct ci *p = c ? find(c) : NULL;
+    static struct ci *started;
+    Bool ok;
+    if (cur && cur != p && cur->dirty) glFlush();
+    if (!p) {
+        cur = NULL;
+        if ((ok = REAL(glXMakeCurrent)(d, w, c))) first_use(c);
+        return ok;
+    }
+    if (p->win != w) { drop_buffer(p); p->win = w; }
+    fit(p);
+    ok = REAL(glXMakeContextCurrent)(d, p->buf, p->buf, c);
+    cur = ok ? p : NULL;
+    if (ok) first_use(c);
+    if (ok && started != p) {
+        started = p;
+        REAL(glDisable)(GL_DITHER);
+        REAL(glColor4f)(current_index / 255, 0, 0, 1);
+    }
+    return ok;
+}
+
+void glXDestroyContext(Display *d, GLXContext c)
+{
+    struct ci **q, *p;
+    for (q = &all; (p = *q); q = &p->next)
+        if (p->ctx == c) {
+            if (cur == p) cur = NULL;
+            *q = p->next;
+            drop_buffer(p);
+            free(p);
+            break;
+        }
+    REAL(glXDestroyContext)(d, c);
+}
+
+GLXDrawable glXGetCurrentDrawable(void) { return cur ? cur->win : REAL(glXGetCurrentDrawable)(); }
+
+/* ---- to the window ---- */
+static void show(void)
+{
+    struct ci *p = cur;
+    GLint read, pack, align, row, sr, sp;
+    unsigned char *a, *b, *t;
+    unsigned y, line = (p->w + 3) & ~3u;
+    XImage *i;
+    if (!p->buf || !p->w || !p->h || !(a = malloc(line * p->h + line))) return;
+    t = a + line * p->h;
+    REAL(glGetIntegerv)(GL_READ_BUFFER, &read);
+    REAL(glGetIntegerv)(GL_PACK_ALIGNMENT, &align);
+    REAL(glGetIntegerv)(GL_PACK_ROW_LENGTH, &row);
+    REAL(glGetIntegerv)(GL_PACK_SKIP_ROWS, &sr);
+    REAL(glGetIntegerv)(GL_PACK_SKIP_PIXELS, &sp);
+    (void)pack;
+    REAL(glReadBuffer)(GL_FRONT);
+    REAL(glPixelStorei)(GL_PACK_ALIGNMENT, 4);
+    REAL(glPixelStorei)(GL_PACK_ROW_LENGTH, 0);
+    REAL(glPixelStorei)(GL_PACK_SKIP_ROWS, 0);
+    REAL(glPixelStorei)(GL_PACK_SKIP_PIXELS, 0);
+    REAL(glReadPixels)(0, 0, p->w, p->h, GL_RED, GL_UNSIGNED_BYTE, a);
+    REAL(glPixelStorei)(GL_PACK_ALIGNMENT, align);
+    REAL(glPixelStorei)(GL_PACK_ROW_LENGTH, row);
+    REAL(glPixelStorei)(GL_PACK_SKIP_ROWS, sr);
+    REAL(glPixelStorei)(GL_PACK_SKIP_PIXELS, sp);
+    REAL(glReadBuffer)(read);
+    for (y = 0; y < p->h / 2; y++) {                             /* X counts its lines from the top */
+        b = a + (p->h - 1 - y) * line;
+        memcpy(t, a + y * line, line);
+        memcpy(a + y * line, b, line);
+        memcpy(b, t, line);
+    }
+    if ((i = XCreateImage(p->d, p->vis.visual, 8, ZPixmap, 0, (char *)a, p->w, p->h, 32, line))) {
+        XPutImage(p->d, p->win, p->gc, i, 0, 0, 0, 0, p->w, p->h);
+        XFlush(p->d);
+        i->data = NULL;
+        XDestroyImage(i);
+    }
+    free(a);
+    p->dirty = 0;
+}
+
+void glXSwapBuffers(Display *d, GLXDrawable w)
+{
+    if (!cur || w != cur->win) { REAL(glXSwapBuffers)(d, w); return; }
+    REAL(glXSwapBuffers)(d, cur->buf);
+    show();
+}
+void glFlush(void) { REAL(glFlush)(); if (cur && cur->dirty) show(); }
+void glFinish(void) { REAL(glFinish)(); if (cur && cur->dirty) show(); }
+
+void glViewport(GLint x, GLint y, GLsizei w, GLsizei h)         /* a program calls it after its window changed size */
+{
+    if (cur && fit(cur)) REAL(glXMakeContextCurrent)(cur->d, cur->buf, cur->buf, cur->ctx);
+    REAL(glViewport)(x, y, w, h);
+}
+
+/* ---- colour numbers ---- */
+static void indexed(float i)
+{
+    current_index = i;
+    if (cur) REAL(glColor4f)(i / 255, 0, 0, 1);
+    else REAL(glIndexf)(i);
+}
+void glIndexf(GLfloat i) { indexed(i); }
+void glIndexd(GLdouble i) { indexed(i); }
+void glIndexi(GLint i) { indexed(i & 255); }
+void glIndexs(GLshort i) { indexed(i & 255); }
+void glIndexfv(const GLfloat *i) { indexed(*i); }
+void glIndexdv(const GLdouble *i) { indexed(*i); }
+void glIndexiv(const GLint *i) { indexed(*i & 255); }
+void glIndexsv(const GLshort *i) { indexed(*i & 255); }
+void glClearIndex(GLfloat i) { if (cur) REAL(glClearColor)(i / 255, 0, 0, 1); else REAL(glClearIndex)(i); }
+void glIndexMask(GLuint m) { if (cur) REAL(glColorMask)((m & 255) != 0, 0, 0, 0); else REAL(glIndexMask)(m); }
+
+void glBegin(GLenum m) { if (cur) cur->dirty = 1; REAL(glBegin)(m); }
+void glClear(GLbitfield m) { if (cur) cur->dirty = 1; REAL(glClear)(m); }
+void glRectf(GLfloat a, GLfloat b, GLfloat c, GLfloat d) { if (cur) cur->dirty = 1; REAL(glRectf)(a, b, c, d); }
+void glRecti(GLint a, GLint b, GLint c, GLint d) { if (cur) cur->dirty = 1; REAL(glRecti)(a, b, c, d); }
+void glRects(GLshort a, GLshort b, GLshort c, GLshort d) { if (cur) cur->dirty = 1; REAL(glRects)(a, b, c, d); }
+void glCallList(GLuint l) { if (cur) cur->dirty = 1; REAL(glCallList)(l); }
+void glCallLists(GLsizei n, GLenum t, const GLvoid *l) { if (cur) cur->dirty = 1; REAL(glCallLists)(n, t, l); }
+void glCopyPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum t) { if (cur) cur->dirty = 1; REAL(glCopyPixels)(x, y, w, h, t); }
+void glBitmap(GLsizei w, GLsizei h, GLfloat x, GLfloat y, GLfloat mx, GLfloat my, const GLubyte *b)
+{
+    if (cur) cur->dirty = 1;
+    REAL(glBitmap)(w, h, x, y, mx, my, b);
+}
+void glDrawPixels(GLsizei w, GLsizei h, GLenum f, GLenum t, const GLvoid *p)
+{
+    if (cur) {
+        cur->dirty = 1;
+        if (f == GL_COLOR_INDEX) {
+            if (t == GL_UNSIGNED_BYTE) f = GL_RED;              /* a byte is the red value as it is */
+            else {                                              /* wider numbers: 255 of them are full red */
+                float s = t == GL_UNSIGNED_SHORT ? 65535.f / 255 : t == GL_SHORT ? 32767.f / 255 : t == GL_UNSIGNED_INT ? 4294967295.f / 255 :
+                          t == GL_INT ? 2147483647.f / 255 : t == GL_FLOAT ? 1.f / 255 : 1;
+                REAL(glPixelTransferf)(GL_RED_SCALE, s);
+                REAL(glDrawPixels)(w, h, GL_RED, t, p);
+                REAL(glPixelTransferf)(GL_RED_SCALE, 1);
+                return;
+            }
+        }
+    }
+    REAL(glDrawPixels)(w, h, f, t, p);
+}
+void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum t, GLvoid *p)
+{
+    if (cur && f == GL_COLOR_INDEX) {
+        float s = t == GL_UNSIGNED_BYTE ? 1 : t == GL_UNSIGNED_SHORT ? 255 / 65535.f : t == GL_SHORT ? 255 / 32767.f : t == GL_UNSIGNED_INT ? 255 / 4294967295.f :
+                  t == GL_INT ? 255 / 2147483647.f : t == GL_FLOAT ? 255 : 1;
+        REAL(glPixelTransferf)(GL_RED_SCALE, s);
+        REAL(glReadPixels)(x, y, w, h, GL_RED, t, p);
+        REAL(glPixelTransferf)(GL_RED_SCALE, 1);
+        return;
+    }
+    REAL(glReadPixels)(x, y, w, h, f, t, p);
+}
+static GLenum cap(GLenum c) { return cur && c == GL_INDEX_LOGIC_OP ? GL_COLOR_LOGIC_OP : c; }
+void glEnable(GLenum c) { REAL(glEnable)(cap(c)); }
+void glDisable(GLenum c) { REAL(glDisable)(cap(c)); }
+GLboolean glIsEnabled(GLenum c) { return REAL(glIsEnabled)(cap(c)); }
+
+/* what a colour index context says about itself */
+static int asked(GLenum n, float *v)
+{
+    if (!cur) return 0;
+    switch (n) {
+    case GL_RGBA_MODE: case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS: case GL_ALPHA_BITS: *v = 0; return 1;
+    case GL_INDEX_MODE: *v = 1; return 1;
+    case GL_INDEX_BITS: *v = 8; return 1;
+    case GL_CURRENT_INDEX: *v = current_index; return 1;
+    }
+    return 0;
+}
+void glGetIntegerv(GLenum n, GLint *o) { float v; if (asked(n, &v)) *o = (GLint)v; else REAL(glGetIntegerv)(n, o); }
+void glGetFloatv(GLenum n, GLfloat *o) { float v; if (asked(n, &v)) *o = v; else REAL(glGetFloatv)(n, o); }
+void glGetBooleanv(GLenum n, GLboolean *o) { float v; if (asked(n, &v)) *o = v != 0; else REAL(glGetBooleanv)(n, o); }
+
+/* GL_SGIX_igloo_interface: what SGI's OpenGL did only for IRIS GL (IGLOO).  Known: 0x819e full screen, 0x81a0 swaptmesh, 0x81a1 colour or
+ * normal, 0x81a2 IRIS GL's rules for pixels, 0x81a3 lmcolor, 0x81a4 tmesh mode.  Without effect so far; Mesa only has the name. */
+void glIglooInterfaceSGIX(GLenum what, const GLvoid *value)
+{
+    static int say = -1;
+    if (say < 0) say = getenv("IGLOO_DEBUG") != NULL;
+    if (say) fprintf(stderr, "igloo interface: 0x%x = %d\n", what, value ? *(const int *)value : -1);
+}

@@ -3,6 +3,7 @@
 
     native.py check          is everything in its place?
     native.py build          the libc layer, the libraries, the programs
+    native.py lift FILE...   only these N32 libraries or programs of IRIX, and the libraries they need
     native.py install [...]  see n32_install.py; needs root
     native.py status         what was built, and what misses what
     native.py test           the libc layer's own tests
@@ -43,12 +44,13 @@ sys.path[:0] = [str(LIFT), str(REPO / 'native-libs/tools')]
 from elf_n32 import Elf                                    # noqa: E402
 import n32_install as inst                                 # noqa: E402
 
-LIBDIRS = ['usr/lib32', 'lib32', 'usr/lib32/mips3', 'usr/lib32/internal', 'usr/lib32/mips3/dmedia/audioconverters', 'usr/sysadm/adminclass',
-           'usr/sysadm/catalogdso', 'usr/sysadm/paneldso', 'usr/sysadm/taskdso', 'usr/sysadm/authdso']
+# IGLOO is SGI's own IRIS GL on top of OpenGL, for machines without hardware for it
+LIBDIRS = ['usr/gfx/arch/IGLOO32', 'usr/lib32', 'lib32', 'usr/lib32/mips3', 'usr/lib32/internal', 'usr/lib32/mips3/dmedia/audioconverters', 'usr/sysadm/adminclass',
+           'usr/sysadm/catalogdso', 'usr/sysadm/paneldso', 'usr/sysadm/taskdso', 'usr/sysadm/authdso', 'usr/lib32/savers/modules']
 # the host's own, or ours from source
 NATIVE = {'libX11.so.1': ['-lX11'], 'libXext.so': ['-lXext'], 'libm.so': ['-lm'], 'libc.so.1': [], 'libgen.so': [], 'libdl.so': ['-ldl'],
           'libpthread.so': ['-lpthread']}
-OURS = {'libaudio.so.1', 'libGL.so', 'libgl.so'}
+OURS = {'libaudio.so.1', 'libGL.so'}
 CF = '-m32 -msse2 -mfpmath=sse -malign-double -std=gnu11 -O1 -fPIC -fno-strict-aliasing -fwrapv -w'.split()
 HEADERS = ('stdio.h stdlib.h string.h strings.h unistd.h fcntl.h errno.h signal.h setjmp.h time.h ctype.h locale.h '
            'math.h pwd.h grp.h dirent.h netdb.h dlfcn.h wchar.h sys/stat.h sys/time.h sys/wait.h sys/select.h '
@@ -65,9 +67,19 @@ SPECIAL = {
     'libCsup.so': {'name': 'Csup', 'headers': [], 'lifted': []},
     # reads the tags of programs, of which there are now two kinds
     'libimdFtrDB.so': {'args': ['--replace', '_imdFtrGetElf32Tag=lift_elf_tag']},
+    # is the screen saver an N32 or an O32 program?
+    'bin/haven': {'args': ['--replace', '0x10003bbc=lift_elf_n32']},
 }
-LIBC_NAMES = set('connect bind accept socket send recv access chmod close execl execv execvp fcntl fdopen fopen fork mkdir pipe rmdir stat vfork waitpid '
-                 'read write open free malloc realloc calloc getpid kill dup dup2 unlink sleep wait lseek ioctl select'.split())
+def libc_names():
+    """IRIX's libc has most functions under a second name with an underscore; its libraries use that one.  The host's own names."""
+    global _libc
+    if not _libc:
+        lib = must(['gcc', '-m32', '-print-file-name=libc.so.6']).stdout.strip()
+        _libc = {l.split()[-1].split('@')[0] for l in must(['nm', '-D', '--defined-only', lib]).stdout.splitlines()}
+    return _libc
+
+
+_libc = set()
 RPATH = '%s:%s:%s' % (OUT, BASE, inst.PAD)                 # n32_install.py puts IRIX's directories in its place
 
 # One compile of a large lifted library takes gigabytes.  Compiles share a budget of one unit per 2.5 GB of memory; one costs a unit
@@ -138,10 +150,15 @@ def is_n32(p):
 def plan():
     """programs {name: path} and libraries {file name: path}, with everything the libraries need or open by name"""
     progs = {n: (TREE / p.lstrip('/')).resolve() for n, p in inst.PROGS.items() if n not in inst.SOURCE}
-    libs, todo = {}, list(SPECIAL)
+    todo = list(SPECIAL)
     for n, p in progs.items():
         if p.is_file():
             todo += Elf(str(p)).needed + inst.BY_NAME.get(n, [])
+    return progs, needed_by({}, todo)
+
+
+def needed_by(libs, todo):
+    """libs, and the libraries of these names with all that they need in turn"""
     while todo:
         p = find_lib(todo.pop())
         if not p:
@@ -151,24 +168,29 @@ def plan():
             continue
         libs[n] = p.resolve()
         todo += Elf(str(p)).needed + inst.BY_NAME.get(n, [])
-    return progs, libs
+    return libs
 
 
 # ---- check -------------------------------------------------------------------------------------------------------------------
+def fetch_source():
+    """the submodule, on the first run"""
+    if not (SOURCE / 'irix').exists() and not os.environ.get('IRIX_SOURCE') and (REPO / '.git').exists():
+        print('  fetching the submodule (170 MB, once)')
+        run(['git', '-C', REPO, 'submodule', 'update', '--init', '--depth', '1', SOURCE.relative_to(REPO)])
+
+
 def check():
     bad = []
     say = lambda ok, what, help='': (print('  %-4s %s' % ('ok' if ok else 'MISS', what)), ok or bad.append(help or what))
     print('IRIX files in', TREE)
-    for f in ('usr/lib32/libXm.so.1', 'lib32/libc.so.1', 'usr/bin/X11/4Dwm', 'usr/sbin/fm', 'usr/lib32/internal/libimdIconPanel.so', 'usr/gfx/arch/IP32CRM32/libGL.so', 'usr/gfx/arch/SERVER32/libgl.so'):
+    for f in ('usr/lib32/libXm.so.1', 'lib32/libc.so.1', 'usr/bin/X11/4Dwm', 'usr/sbin/fm', 'usr/lib32/internal/libimdIconPanel.so', 'usr/gfx/arch/IP32CRM32/libGL.so', 'usr/gfx/arch/IGLOO32/libgl.so'):
         say((TREE / f).exists(), f, '%s is missing. With the IRIX 6.5 CDs: make tree DIST=/where/they/are' % (TREE / f))
     if TREE.exists():
         progs, _ = plan()
         gone = [str(inst.PROGS[n]) for n, p in progs.items() if not p.is_file()]
         say(not gone, 'the %d programs to convert' % len(progs), 'Not in the tree: ' + ' '.join(gone))
     print('IRIX source in', SOURCE)
-    if not (SOURCE / 'irix').exists() and not os.environ.get('IRIX_SOURCE') and (REPO / '.git').exists():
-        print('  fetching the submodule (170 MB, once)')
-        run(['git', '-C', REPO, 'submodule', 'update', '--init', '--depth', '1', SOURCE.relative_to(REPO)])
+    fetch_source()
     for f in ('irix/lib/libc/src/gen/getinvent.c', 'eoe/lib/libgen/src/regcmp.c', 'eoe/cmd/sh/main.c', 'eoe/cmd/chkconfig/chkconfig.c'):
         say((SOURCE / f).exists(), f, 'Run: git submodule update --init %s' % SOURCE)
     print('tools')
@@ -223,19 +245,22 @@ def layer():
         print('libc layer: libc.so.1', flush=True)
         # plug-ins are opened by IRIX paths; here and once installed they are found next to this library
         must(['gcc', '-m32', '-g', '-O1', '-w', '-U_FORTIFY_SOURCE', '-fPIC', '-shared', '-Wl,-soname,libc.so.1', '-Wl,-rpath,$ORIGIN:$ORIGIN/internal:$ORIGIN/../lib',
-              '-o', BASE / 'libc.so.1.new', MEM / 'shim/irixlibc64.c', REPO / 'irix-re/recomp/runtime/IrixKernelInfo.c', MEM / 'shim/irixlibc_more.c'] + parts
+              '-o', BASE / 'libc.so.1.new', MEM / 'shim/irixlibc64.c', REPO / 'irix-re/recomp/runtime/IrixKernelInfo.c', MEM / 'shim/irixlibc_more.c', MEM / 'shim/irixlibc_xext.c'] + parts
              + ['-lX11', '-ldl', '-lm', '-Wl,--no-undefined'])
         (BASE / 'libc.so.1.new').rename(lib)
         names = [l.split()[2][5:] for l in must(['nm', '-D', '--defined-only', lib]).stdout.splitlines() if len(l.split()) == 3 and l.split()[2].startswith('irix_')]
         (BASE / 'shimdefs.txt').write_text(''.join(n + '\n' for n in sorted(names)))
         rebase(lib)
     gfx = TREE / 'usr/gfx/arch'
-    for name, files in (('libGL.so', ['IP32CRM32/libGL.so', 'IP32CRM32/libGLcore.so']), ('libgl.so', ['SERVER32/libgl.so'])):
-        if newer(BASE / name, MEM / 'gl'):
+    (BASE / 'libgl.so').unlink(missing_ok=True)             # the empty IRIS GL of earlier builds
+    for name, files in (('libGL.so', ['IP32CRM32/libGL.so', 'IP32CRM32/libGLcore.so']),):
+        if not all((gfx / f).is_file() for f in files):
+            print('no', name, '- the tree has no usr/gfx/arch/IP32CRM32', flush=True)
+        elif newer(BASE / name, MEM / 'gl'):
             print('stand-in:', name, flush=True)
             c = BASE / ('gen_%s.c' % name[:-3])
             must(['python3', MEM / 'gl/gen_libgl.py'] + [gfx / f for f in files] + [c])
-            must(['gcc', '-m32', '-O1', '-fPIC', '-w', '-fno-builtin', '-shared', '-Wl,-soname,' + name, '-o', BASE / name, c, '-ldl'])
+            must(['gcc', '-m32', '-O1', '-fPIC', '-w', '-fno-builtin', '-shared', '-Wl,-soname,' + name, '-o', BASE / name, c, MEM / 'gl/index.c', '-lX11', '-ldl'])
             rebase(BASE / name)
     if newer(BASE / 'libaudio.so.1', MEM / 'audio', LIFT / 'lift64_mem.h'):
         print('stand-in: libaudio.so.1', flush=True)
@@ -253,7 +278,7 @@ class Item:
         self.needed = [real(n) for n in self.elf.needed]
         self.dir = WORK / (('prog/' if prog else 'lib/') + re.sub(r'\W', '_', name))
         self.dir.mkdir(parents=True, exist_ok=True)
-        self.sp = {} if prog else SPECIAL.get(name, {})
+        self.sp = SPECIAL.get('bin/' + name if prog else name, {})
         self.out = (BIN if prog else OUT) / name
         self.funcs = self.error = ''
         self.missing = []
@@ -313,7 +338,10 @@ class Item:
         return fl + ['-l:libc.so.1', '-lX11', '-lm', '-Wl,-z,notext', '-Wl,-z,noexecstack', '-Wl,-rpath,' + RPATH]
 
     def link(self, items, shimdefs):
-        d, key = self.dir, digest(self.key, [n for n in shimdefs.split()], RPATH, self.needed, LOWSTACK, TAG)
+        # what the modules that a program opens by name call in the program itself (screensaver: setSaver)
+        own = {s['name'] for s in self.elf.dynsyms if s['shndx']}
+        shown = sorted(own & {s['name'] for m in inst.BY_NAME.get(self.name, []) if self.prog and m in items for s in items[m].elf.dynsyms if not s['shndx']})
+        d, key = self.dir, digest(self.key, [n for n in shimdefs.split()], RPATH, self.needed, LOWSTACK, TAG, sorted(libc_names()), shown)
         if fresh(d / 'linked', key, self.out):
             self.missing = (d / 'missing').read_text().split() if (d / 'missing').exists() else []
             return False
@@ -323,7 +351,7 @@ class Item:
             shim = set(shimdefs.split())
             pairs = ['%s irix_%s' % (u, u) for u in sorted(und & shim)]
             pairs += ['%s %s%s' % (u, 'irix_' if u[1:] in shim else '', u[1:]) for u in sorted(und - shim)
-                      if re.fullmatch(r'_[a-z]\w+', u) and (u[1:] in shim or u[1:] in LIBC_NAMES)] if 'headers' not in self.sp else []
+                      if re.fullmatch(r'_[a-z]\w+', u) and u not in libc_names() and (u[1:] in shim or u[1:] in libc_names())] if 'headers' not in self.sp else []
             (d / 'libc.map').write_text(''.join(p + '\n' for p in pairs))
             obj, extra = d / 'renamed.o', []
             must(['objcopy', '--redefine-syms=%s' % (d / 'libc.map'), d / 'all.o', obj])
@@ -340,6 +368,9 @@ class Item:
                 (d / 'start.c').write_text(LOWSTACK % body + program_tag(self.path))
                 must(['gcc', '-m32', '-fPIC', '-w', '-c', d / 'start.c', '-o', d / 'start.o'])
                 cmd = ['gcc', '-m32', '-Wl,--wrap=main', '-o', new, obj, d / 'start.o'] + self.flags(items)
+                if shown:
+                    (d / 'shown').write_text('{ %s };\n' % ' '.join(n + ';' for n in shown))
+                    cmd.append('-Wl,--dynamic-list=%s' % (d / 'shown'))
             else:
                 cmd = ['gcc', '-m32', '-shared', '-Wl,-soname,' + self.name, '-o', new, obj] + extra + self.flags(items)
             r = run(cmd + ([] if self.prog else ['-Wl,--no-undefined']), log)
@@ -426,7 +457,33 @@ def from_source():
 
 # ---- build -------------------------------------------------------------------------------------------------------------------------
 def build():
+    parts(plan, True)
+
+
+def lift(files):
+    """Any N32 library or program, with the libraries it needs from the tree."""
+    def chosen():
+        progs, libs, todo = {}, {}, []
+        for f in files:
+            p = Path(f).resolve()
+            if not is_n32(p):
+                raise Failed('%s is not an N32 program or library' % f)
+            e = Elf(str(p))
+            (progs if e.etype == 2 else libs)[p.name] = p
+            todo += e.needed + inst.BY_NAME.get(p.name, [])
+        return progs, needed_by(libs, todo)
+    fetch_source()
+    bad = parts(chosen, False)
+    for f in files:
+        n = Path(f).resolve().name
+        for d in (OUT, BIN):
+            if (d / n).exists() and n not in bad:
+                print('done:', d / n)
+
+
+def parts(plan, all_of_it):
     t0 = time.time()
+    BUILD.mkdir(parents=True, exist_ok=True)
     lock_file = open(BUILD / '.lock', 'w')                  # held until this process ends
     try:
         fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -436,7 +493,8 @@ def build():
     for d in (OUT, BIN, WORK, WORK / 'new'):
         d.mkdir(parents=True, exist_ok=True)
     layer()
-    from_source()
+    if all_of_it:
+        from_source()
     progs, libs = plan()
     items = {n: Item(n, p, False) for n, p in libs.items()}
     apps = [Item(n, p, True) for n, p in progs.items()]
@@ -487,6 +545,8 @@ def build():
             i.error = str(ex)
             print('link    %-34s %s' % (i.name, i.error), flush=True)
     bad = [i for i in order + apps if i.error]
+    if not all_of_it:
+        return {i.name for i in bad}
     (BUILD / 'status.json').write_text(json.dumps({i.name: {'program': i.prog, 'functions': i.funcs, 'error': i.error, 'missing': i.missing} for i in order + apps}, indent=1))
     print('\n%d libraries, %d programs, %d from source; %.0f minutes. Now, as root: make install' % (
         len(order) - sum(not i.prog for i in bad), len(apps) - sum(i.prog for i in bad), len(inst.SOURCE), (time.time() - t0) / 60) if not bad else
@@ -535,6 +595,8 @@ def main():
         elif what == 'build':
             check()
             build()
+        elif what == 'lift' and a[1:]:
+            lift(a[1:])
         elif what == 'status':
             status()
         elif what == 'test':
