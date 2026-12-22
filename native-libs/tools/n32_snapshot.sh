@@ -8,7 +8,7 @@ for p in usr_sbin_xwsh:xwsh usr_sbin_fm:fm usr_bin_X11_4Dwm:4Dwm usr_bin_X11_too
 	cp "smoke/bin/${p%%:*}" "live.new/bin/${p##*:}" || exit 1
 done
 for f in $(for b in live.new/bin/* smoke/out/libifl[A-Z]*.so; do ldd "$b" 2>/dev/null; done | awk '/claude-work/{print $3}' | sort -u); do cp -L "$f" live.new/lib/ || exit 1; done
-for p in libfile.so.1 libhttp.so.1 libftp.so.1 libwioutil.so.1; do cp -L "smoke/out/$p" live.new/lib/ || exit 1; done      # the web library opens these by name
+for p in libaudioconvert.so libaudiorateconv.so libfile.so.1 libhttp.so.1 libftp.so.1 libwioutil.so.1; do cp -L "smoke/out/$p" live.new/lib/ || exit 1; done      # the web library opens these by name
 for p in GIF JFIF PNG SGI TIFF XBM XPM BMP PPM; do cp -L "smoke/out/libifl$p.so" live.new/lib/ 2>/dev/null; done      # opened by name, not linked
 cp netguard32.so live.new/lib/
 # the library path inside the files: the copy's own directory

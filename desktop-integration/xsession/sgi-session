@@ -20,6 +20,8 @@ echo "`date`: Xsession.dt on $DISPLAY"
 echo "`date`: up"
 up() { xprop -root _SGI_SESSION_PROPERTY 2>/dev/null | grep '(ATOM)' > /dev/null; }
 up || { echo "no session"; exit 1; }
+# fm takes over 4Dwm's background but does not repaint itself with it (the original neither, here): grey until something does
+[ -x /usr/local/bin/repaint-fm ] && ( for t in 1 2 4 8; do sleep $t; /usr/local/bin/repaint-fm; done ) &
 # for host programs with title bars of their own: 4Dwm is older than their protocol
 ew=
 if [ -x /usr/local/bin/ewmhd ]; then
