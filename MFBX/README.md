@@ -72,7 +72,7 @@ of its visual.
 - `composite/compwindow.c`: do not force a child onto its parent's pixmap when
   the depths differ.
 - `hw/xmfb/InitOutput.c`: plane setup (replaces fbOverlay), per-plane colormaps,
-  layer-aware pointer hit test (higher plane wins), `SERVER_OVERLAY_VISUALS`
+  standard X stacking for pointer hit testing, `SERVER_OVERLAY_VISUALS`
   published on the root ({visual, 1, 0, 1} overlay, {.., 1, 0, 2} popup,
   {.., 0, 0, -1} underlay), composite with the cursor on top.
 - Underlay: visible where the image plane pixel is 0xff00ff (magenta) - an
@@ -88,21 +88,32 @@ of its visual.
   (swept at composite time when clip lists changed).
 - 4Dwm runs on it: `DISPLAY=:9 4Dwm`; its menus draw in the overlay plane.
 
-- Cross-plane windows: a window whose plane differs from its parent's is
-  clipped against the stacking of its own plane (the per-plane visible regions
-  are passed down the recursion), not inherited from the parent. fm is an
-  8-bit shell with a full-screen 24-bit child that draws the desktop icons.
-- The first 8-bit visual (what 4Dwm and fm take) is the UNDERLAY plane; its
-  windows, with their image-plane children, are validated last, so they sit
-  below every other window whatever the X stacking order. The desktop (root
-  window visible area) is transparent in the image plane: the underlay shows
-  through there.
-- A tile pixmap of the other plane depth retags the GC to that depth
-  (toolkits create GCs on the image-depth root and tile them with overlay
-  pixmaps).
-- Test: MFBX/tests/popup_test.py (needs the full session running).
-- Gotcha for testing: stale SysV shm segments of old servers pile up; read the
-  live one (attach count > 0), see ~/opt/claude-work/snap9.py.
+## Current debugging changes (2026-10-22)
+
+- The first 8-bit visual is the overlay, followed by popup and underlay.
+  There is no special rule forcing fm or its descendants to the bottom.
+- Layered validation reconstructs each window's available region through its
+  ancestor/sibling stacking contexts. Image windows remain drawable behind
+  transparent overlays; an overlay behind a higher image window is clipped.
+  Cross-plane children also clip the drawing of their parent.
+- Pointer hit testing follows the X window stack, including InputOnly windows
+  and input shapes. Plane number does not give a lower window priority.
+- Plane cleanup uses each window's drawing clip plus visible border, rather
+  than preserving stale overlay pixels beneath cross-plane children.
+- Composite's subtree pixmap updates retain native plane backing pixmaps.
+  Moving a mixed-plane subtree copies each plane, preserving overlay pixels.
+- `-host-fps N` sets a presentation cap (default 60). Rendering time counts
+  toward that interval. `XMFB_PROFILE_FRAMES=1` logs polling and changed-frame
+  rates plus mean composite/submission time every five seconds. These are
+  application submission measurements, not display-vblank measurements.
+- `tests/layered_stacking.py --display :19 --framebuffer DIR/Xvfb_screen0`
+  checks drawing, actual button delivery, restacking, remapping, cross-plane
+  movement and indexed GetImage. Run on an isolated test display.
+- The runtime GLX bridge now supports native indexed overlay windows through
+  an offscreen RGBA context and index transfer into the native 8-bit window.
+  The actual IRIS GL Backgrounds color selector passes marker/transparency,
+  movement and pointer-selection checks. Transfer still uses CPU readback.
+  This is a correctness step, not the planned VRAM renderer.
 
 ## Open
 - Run the IRIX session on it (4Dwm crashed the server once: investigate).
