@@ -1,0 +1,31 @@
+#!/bin/sh
+# sgi-session : what SGI's xdm does around a login, for startx.  The session itself is SGI's own /var/X11/xdm/Xsession.dt.
+# It returns when the session is up; the login lasts until _SGI_SESSION_PROPERTY is removed from the root window, by 4Dwm
+# or by /usr/bin/X11/endsession.
+LOG=$HOME/.local/state/sgi-session.log
+mkdir -p "$HOME/.local/state"
+exec > "$LOG" 2>&1
+for f in /bin/bsh /var/X11/xdm/Xsession.dt /usr/bin/X11/reaper; do
+	[ -r $f ] || { echo "missing: $f"; exit 1; }
+done
+# Xsession.dt sends the programs' output to the console, and starts nothing if it cannot
+: >> /dev/console || { echo "/dev/console is not writable"; exit 1; }
+# SGI's programs want the screen in the name: settings are kept per screen (0.0)
+case $DISPLAY in *:*.*) ;; *) DISPLAY=$DISPLAY.0; export DISPLAY;; esac
+PATH=$PATH:/usr/sbin:/sbin:/usr/bin/X11; export PATH
+[ -r "$HOME/.Xresources" ] || { [ -r "$HOME/.Sgiresources" ] && xrdb -merge "$HOME/.Sgiresources"; }
+echo '*freezeOnConfig: false' | xrdb -merge
+echo "`date`: Xsession.dt on $DISPLAY"
+/bin/bsh /var/X11/xdm/Xsession.dt
+echo "`date`: up"
+up() { xprop -root _SGI_SESSION_PROPERTY 2>/dev/null | grep '(ATOM)' > /dev/null; }
+up || { echo "no session"; exit 1; }
+# for host programs with title bars of their own: 4Dwm is older than their protocol
+ew=
+if [ -x /usr/local/bin/ewmhd ]; then
+	for s in `/usr/bin/X11/xlistscrns`; do DISPLAY=$s /usr/local/bin/ewmhd & ew="$ew $!"; done
+fi
+while up; do sleep 1; done
+echo "`date`: logged out"
+for p in $ew; do kill $p 2>/dev/null; done
+sleep 1

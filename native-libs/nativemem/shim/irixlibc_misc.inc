@@ -178,3 +178,21 @@ struct timeval _ypserv_timeout = { 5, 0 };
 NOT_HERE(clnt_broadcast) NOT_HERE(xdr_ypdomain_wrap_string) NOT_HERE(xdr_ypreq_nokey) NOT_HERE(xdr_ypresp_master)
 NOT_HERE(setexportent) NOT_HERE(getexportent) NOT_HERE(addexportent) NOT_HERE(remexportent) NOT_HERE(endexportent) NOT_HERE(issubdir)
 NOT_HERE(_sgi_nl_error)
+/* libgen's strcadd and strccpy: copy with C's backslash escapes resolved; strcadd returns the end */
+char *strcadd(char *to, const char *f)
+{
+    static const char esc[] = "abfnrtv", val[] = "\a\b\f\n\r\t\v";
+    const char *e;
+    int c, k;
+    while ((c = *f++)) {
+        if (c != '\\') { *to++ = (char)c; continue; }
+        if (!(c = *f)) { *to++ = '\\'; break; }
+        f++;
+        if ((e = strchr(esc, c))) *to++ = val[e - esc];
+        else if (c >= '0' && c <= '7') { for (k = 1, c -= '0'; k < 3 && *f >= '0' && *f <= '7'; k++) c = c * 8 + *f++ - '0'; *to++ = (char)c; }
+        else *to++ = (char)c;
+    }
+    *to = 0;
+    return to;
+}
+char *strccpy(char *to, const char *f) { char *s = to; strcadd(to, f); lm_raw(s, (long)strlen(s) + 1); return s; }

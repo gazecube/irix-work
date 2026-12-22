@@ -55,11 +55,27 @@ PROGS = {
     'makeIconVisuals': '/usr/lib/desktop/makeIconVisuals',
     'preallocColors': '/usr/lib/desktop/preallocColors',
     'telldesktop': '/usr/lib/desktop/telldesktop',
+    'makeDotDesktop': '/usr/lib/desktop/makeDotDesktop',
+    'newer': '/usr/lib/desktop/newer',
+    'setPowerSaver': '/usr/lib/desktop/setPowerSaver',
+    'userenv': '/usr/bin/X11/userenv',
+    'xdpyinfo': '/usr/bin/X11/xdpyinfo',
+    'xhost': '/usr/bin/X11/xhost',
+    'xlistscrns': '/usr/bin/X11/xlistscrns',
+    'xlsatoms': '/usr/bin/X11/xlsatoms',
+    'gettxt': '/usr/bin/gettxt',
+    'audiostate': '/usr/sbin/audiostate',
+    'imdmonitor': '/usr/sbin/imdmonitor',
+    'syserrpanel': '/usr/sbin/syserrpanel',
+    'chkconfig': '/sbin/chkconfig',
+    'bsh': '/sbin/bsh',
 }
 WITH = {'sysmgr': ['ghinvMain', 'memdetail', 'gfxinfo']}
 # "menu": SGI's own Toolchest menu and what it starts that was never installed; files as they are, and links
 MENU = ['/usr/lib/X11/system.chestrc', '/usr/lib/X11/system.4Dwmrc', '/usr/sbin/winterm', '/usr/sbin/startconsole', '/usr/lib/desktop/togglexhost']
 LINKS = {'/usr/sbin/ipanel': '../../usr/sysadm/bin/ipanel', '/usr/sbin/SoftwareManager': 'swmgr', '/usr/bin/X11/xset': '../xset'}
+# built from source, not lifted
+SOURCE = {'gfxinfo': GFXINFO, 'bsh': '/home/nekron/opt/claude-work/bsh/fresh/bsh', 'chkconfig': '/home/nekron/opt/claude-work/n32/t/src/chkconfig'}
 BY_NAME = {
     'libwioutil.so.1': ['libfile.so.1', 'libhttp.so.1', 'libftp.so.1'],
     'libifl.so': ['libifl%s.so' % f for f in ('GIF', 'JFIF', 'PNG', 'SGI', 'TIFF', 'XBM', 'XPM', 'BMP', 'PPM')],
@@ -144,10 +160,10 @@ def install(ins, names):
     for n in names:
         if n not in PROGS:
             sys.exit('unknown program %s; there are: %s' % (n, ' '.join(PROGS)))
-        files[n] = GFXINFO if n == 'gfxinfo' else '%s/bin/%s' % (SRC, n)
+        files[n] = SOURCE.get(n) or '%s/bin/%s' % (SRC, n)
         if not os.path.exists(files[n]):
             sys.exit('not built: %s' % files[n])
-    libs = libraries([f for n, f in files.items() if n != 'gfxinfo'])
+    libs = libraries([f for n, f in files.items() if n not in SOURCE])
     print('libraries:')
     for d in ('/usr/lib32/internal', OLDLIBS + '/internal'):
         ins.makedirs(d)
@@ -167,6 +183,8 @@ def install(ins, names):
         if os.path.lexists(ins.at(path)) and path not in ins.ours:
             ins.move(path, path + '_old')
         ins.write(path, content(files[n]), 0o755)
+    if 'bsh' in names:
+        links(ins, {'/bin/bsh': '../sbin/bsh', '/usr/bin/bsh': '../../sbin/bsh'})
     if dropped:
         lines = open(ins.at(MANIFEST)).read().split('\n')
         left = [l for l in lines if l not in dropped]
@@ -189,7 +207,11 @@ def menu(ins):
             ins.move(p, p + '_old')
         ins.makedirs(os.path.dirname(p))
         ins.write(p, open(TREE + p, 'rb').read(), 0o644 if p.startswith('/usr/lib/X11') else 0o755)
-    for p, to in LINKS.items():
+    links(ins, LINKS)
+
+
+def links(ins, which):
+    for p, to in which.items():
         if os.path.lexists(ins.at(p)):
             continue
         print('  link     %s -> %s' % (p, to))

@@ -255,3 +255,7 @@ int ALsetparams(long dev, uintptr_t v, long n)
     for (k = 0; k + 1 < n; k += 2) if (LD4(v + 4 * (uintptr_t)k, &t) == 4) { int r = (int)LD4(v + 4 * (uintptr_t)k + 4, &t); if (r >= 4000 && r <= 192000) rate = r; }
     return 0;
 }
+/* patching inputs to outputs, and the range of a parameter: there is one output here, with nothing to set (audiostate, apanel) */
+int alConnect(int from, int to, void *pv, int n) { (void)from; (void)to; (void)pv; (void)n; return fail(0); }
+int alDisconnect(int res) { (void)res; return fail(0); }
+int alGetParamInfo(int res, int param, void *info) { (void)res; (void)param; (void)info; return fail(0); }
