@@ -6,9 +6,8 @@ when there is one (looked up at the first call); otherwise it does nothing and r
 glXChooseVisual report that the display has no OpenGL, a case that IRIX programs handle.  The functions of index.c (colour
 index mode) take the place of the plain jumps.
 
-It also provides what IRIX's graphics driver and kernel gave every graphics process at fixed addresses:
-  0x1000    a page of its own for the GL; IRIS GL (IGLOO) keeps the process number and the current context there
-  0x200000  the PRDA, of which the GL reads the process number (t_pid, 0xe00)
+It also provides the page at 0x1000 that IRIX's graphics driver gave every graphics process: IRIS GL (IGLOO) keeps the process
+number and the current context there.  (The other fixed page, the PRDA, is the C library layer's.)
 
 And a thread may lock a display that it has locked already: SGI's libXi does, which was harmless on IRIX, where the locks were
 off unless a program called XInitThreads (none does).  Today's libX11 has them always on, and Mesa insists on that.
@@ -48,8 +47,6 @@ static int init_recursive(Display *d)
     }
     return r;
 }
-#define T_PID (*(volatile int *)0x200e00)
-static void new_pid(void) { T_PID = getpid(); }
 static int page(unsigned long at)
 {
     return mmap((void *)at, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == (void *)at;
@@ -65,7 +62,6 @@ __attribute__((constructor)) static void gl_init(void)
     }
     if (_XInitDisplayLock_fn) { init_lock = _XInitDisplayLock_fn; _XInitDisplayLock_fn = init_recursive; }
     if (!page(0x1000)) fprintf(stderr, "libGL: no page at 0x1000 (vm.mmap_min_addr above 4096?): IRIS GL programs will not run\\n");
-    if (page(0x200000)) { new_pid(); pthread_atfork(0, 0, new_pid); }
 }
 #ifdef __x86_64__
 #define F(n, i) __asm__(".text\\n.globl " #n "\\n.type " #n ",@function\\n" #n ":\\n\\tmovq gl_target+8*" #i "(%rip), %rax\\n\\tjmp *%rax\\n");

@@ -134,3 +134,16 @@ int lift_elf_n32(uint64_t path)
     close(fd);
     return ok;
 }
+
+/* The inventory as SGI's libfpe (exceptions of floating point numbers) sees it: the processor and its floating point unit by the
+ * numbers of MIPS.  The newest that it knows, an R12000. */
+struct fpe_inv { struct fpe_inv *next; int class, type, controller, unit, state; };
+struct fpe_inv *lift_fpe_getinvent_r(void *s)
+{
+    static struct fpe_inv chip[2] = { { 0, 1, 2, 0, 0, 0x0e23 }, { 0, 1, 3, 0, 0, 0x0e23 } };
+    static int n;
+    (void)s;
+    if (n < 2) return &chip[n++];
+    n = 0;
+    return 0;
+}
