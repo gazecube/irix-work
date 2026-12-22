@@ -76,6 +76,13 @@ PROGS = {
     'mouse': '/usr/sbin/mouse',
     'keyboard': '/usr/sbin/keyboard',
     'screensaver': '/usr/sbin/screensaver',
+    'haven': '/usr/sbin/haven',
+    'xlock': '/usr/bin/X11/xlock',
+    'noof': '/usr/sbin/noof',
+    'bongo': '/usr/sbin/bongo',
+    'ep': '/usr/sbin/ep',
+    'jot': '/usr/sbin/jot',
+    'atlantis': '/usr/demos/General_Demos/atlantis/atlantis',
     'schemebr': '/usr/sbin/schemebr',
     'fmprefs': '/usr/sbin/fmprefs',
     'dtSounds': '/usr/sbin/dtSounds',
@@ -101,7 +108,7 @@ WITH = {'sysmgr': ['ghinvMain', 'memdetail', 'gfxinfo'], 'runcatalog': ['runtask
 MODE = {'runpriv': 0o4755}
 DIRS = {'runpriv': ['/var/sysadm/privhome']}
 # where a library lives, if not in /usr/lib32
-LIBDIRS = ['/usr/lib32/internal'] + ['/usr/sysadm/' + d for d in ('adminclass', 'authdso', 'catalogdso', 'paneldso', 'taskdso')]
+LIBDIRS = ['/usr/lib32/internal', '/usr/lib32/savers/modules'] + ['/usr/sysadm/' + d for d in ('adminclass', 'authdso', 'catalogdso', 'paneldso', 'taskdso')]
 # "menu": SGI's own Toolchest menu and what it starts that was never installed; files as they are, and links
 MENU = ['/usr/lib/X11/system.chestrc', '/usr/lib/X11/system.4Dwmrc', '/usr/sbin/winterm', '/usr/sbin/startconsole', '/usr/lib/desktop/togglexhost']
 LINKS = {'/usr/sbin/ipanel': '../../usr/sysadm/bin/ipanel', '/usr/sbin/SoftwareManager': 'swmgr', '/usr/bin/X11/xset': '../xset'}
@@ -121,6 +128,8 @@ BY_NAME = {
     'libdmedia.so.1': ['libaudioconvert.so', 'libaudiorateconv.so'],
     'runcatalog': SYSADM['catalogdso'] + SYSADM['paneldso'],
     'runtask': SYSADM['taskdso'],
+    'screensaver': ['glsavers.so', 'xlock.so'],
+    'haven': ['haven.so'],
     'libifl.so': ['libifl%s.so' % f for f in ('GIF', 'JFIF', 'PNG', 'SGI', 'TIFF', 'XBM', 'XPM', 'BMP', 'PPM')],
 }
 

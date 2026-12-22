@@ -99,6 +99,7 @@ SHIM_PROTOS = {n: {'ret': 'i4', 'args': ['p'], 'partial': True} for n in (
     '_XQstrcmp', '_XrmBufferToQuark', 'SgiGetNumLockModifiers', '__filbuf', '__semgetc', '__flsbuf', '__semputc',
     'BSDclosedir', 'setoserror', 'oserror')}
 SHIM_PROTOS['__dcis'] = {'ret': 'cis', 'args': ['d']}     # libm: cos in $f0 and sin in $f2 of the double in $f12
+SHIM_PROTOS['__rcis'] = {'ret': 'cisf', 'args': ['f']}    # the same for a float
 # long double of the MIPSpro compilers is a pair of doubles (high part, low part): arguments in $f12/$f13 and
 # $f14/$f15, result in $f0/$f2.  The libc helpers for it are computed in the host's long double.
 for _n, _o in (('add', '+'), ('sub', '-'), ('mul', '*'), ('div', '/')):
@@ -198,6 +199,8 @@ class Image:
             data = [s for s in e.allocated() if s['addr'] < self.tlo and s['name'] in names]
         self.data_lo = min(s['addr'] for s in data)
         self.hi = max(s['addr'] + s['size'] for s in data)
+        self.data_first = self.data_lo < self.tlo
+        self.a0, self.a1 = min(self.data_lo, self.tlo), max(self.hi, self.thi)      # all of it, whichever comes first
         self.datasecs = data
         self.got_lo = e.pltgot
         self.got_hi = e.pltgot + PW * (e.local_gotno + e.symtabno - e.gotsym)
@@ -222,6 +225,17 @@ class Image:
             end = min(order[k + 1] if k + 1 < len(order) else self.thi, sec['addr'] + sec['size'])
             self.funcs.append((a, end - a))
         self.fstart = {a: 'f_%08x' % a for a, _ in self.funcs}
+        # An endless loop of calls, left by a function that takes the frame of the loop off the stack instead of one of its own (the
+        # command interpreter of IRIS GL and its last command, gl_INTERPRET_END, which stands right behind it).  Here that function
+        # raises a flag, and the loop returns when it finds it after a call.
+        self.popped, self.pops = set(), set()
+        for (p, pn), (a, n) in zip(self.funcs, self.funcs[1:]):
+            if p + pn != a or n < 12 or e.word(a) >> 16 not in (0x8fbf, 0xdfbf) or e.word(p) >> 16 != 0x27bd or not e.word(p) & 0x8000:
+                continue
+            if 0x27bd0000 | (0x10000 - (e.word(p) & 0xffff)) in (e.word(a + 4), e.word(a + 8)) and 0x03e00008 in (e.word(a + 4), e.word(a + 8)) and \
+                    all(e.word(x) != 0x03e00008 for x in range(p, a, 4)):
+                self.popped.add(p)
+                self.pops.add(a)
         # A program is linked at a fixed address, so its data pointers carry no relocations.  Every aligned word
         # of the initialised data that holds an address of the program is taken for a pointer.
         if e.etype == 2:
@@ -365,7 +379,7 @@ class Image:
         # Any other address of the object, code included, is the image address moved by the same distance.  A GOT
         # page entry inside the code then still reaches the data after it when an offset is added at run time, and
         # a code address formed that way is translated when it is called (XL).
-        if self.tlo - 0x10000 <= a < self.hi + 0x10000:
+        if self.a0 - 0x10000 <= a < self.a1 + 0x10000:
             self.formed.add(a)
             return ADDR % ('(IMG + %d)' % (a - self.data_lo))
         return '0x%xull' % a
@@ -435,6 +449,17 @@ class Lifter:
 
     def symbol_in(self, reg):
         return self.symreg.get(reg) or self.fixedsym.get(reg)
+
+    def t9_after(self, j):
+        """The imported function that a branch leaves in $t9 by its delay slot, if that is a load from the GOT."""
+        d, e = self.by.get(j.addr + 4), self.img.elf
+        if d is None or d.op not in (0x23, 0x37) or d.rt != 25 or d.rs != 28:
+            return None
+        slot = (e.gp + d.imm - e.pltgot) // PW
+        if not e.local_gotno <= slot < e.local_gotno + e.symtabno - e.gotsym:
+            return None                       # not the GOT, or one of its local entries
+        g = e.got_entry(slot)[1]
+        return g['name'] if not g['shndx'] else None
 
     def W(self, reg, expr, k=None):
         """Assignment to a register (writes to $zero, $gp and $sp are dropped)."""
@@ -528,6 +553,8 @@ class Lifter:
             return '{ long double r_ = strtold((const char *)(uintptr_t)r4, 0); %s }' % QUAD_RET
         if proto and proto['ret'] == 'cis':
             return '{ double s_, c_; sincos(FD(f[12]), &s_, &c_); f[0] = DF(c_); f[2] = DF(s_); }'
+        if proto and proto['ret'] == 'cisf':
+            return '{ float s_, c_; sincosf(FS(f[12]), &s_, &c_); f[0] = SF(0, c_); f[2] = SF(0, s_); }'
         if self.wide and proto and self.fp and (proto['ret'] in ('f', 'd') or 'f' in proto['args'] or 'd' in proto['args']):
             st = self.typed_call(target, proto)
             if st:
@@ -585,7 +612,7 @@ class Lifter:
         return out
 
     def ret(self):
-        return ('lift_fpr = f[0]; ' if self.fp else '') + R3OUT + 'return r2;'
+        return ('lift_popped = 1; ' if self.addr in self.img.pops else '') + ('lift_fpr = f[0]; ' if self.fp else '') + R3OUT + 'return r2;'
 
     def goto(self, t):
         if self.addr <= t < self.end:
@@ -1148,8 +1175,10 @@ class Lifter:
                                 self.fixedsym[reg] = self.symreg[reg]
                 # Which imported function $t9 holds survives where every way in agrees on it: the compiler loads it on
                 # both sides of a branch and calls behind it (atof in libwebviewer, whose result was dropped).
-                ways = self.arrive[i.addr] + ([] if dead else [self.symreg.get(25)])
-                known = i.addr not in img.inner.get(self.addr, ()) and len(self.arrive[i.addr]) == self.sources[i.addr] and \
+                # A branch further down has not been seen yet: its delay slot tells (drand48 in ep).
+                later = [self.t9_after(j) for j in insns if j.addr >= i.addr and is_branch(j) and btarget(j) == i.addr]
+                ways = self.arrive[i.addr] + later + ([] if dead else [self.symreg.get(25)])
+                known = i.addr not in img.inner.get(self.addr, ()) and len(self.arrive[i.addr]) + len(later) == self.sources[i.addr] and \
                     len(set(ways)) == 1 and ways[0]
                 dead = False
                 self.const = {}
@@ -1201,7 +1230,10 @@ class Lifter:
                     img.wide_used.add(name)
                     body.append('    { %s %s }' % (ds, self.call('lw_' + name, wide=True)))
                 else:
-                    body.append('    { uint64_t t_ = %s; %s %s }' % (tv, ds, self.call('t_', name)))
+                    if self.addr in img.popped:
+                        body.append('    { uint64_t t_ = %s, k_ = r2; %s %s if (lift_popped) { lift_popped = 0; r2 = k_; %s } }' % (tv, ds, self.call('t_', name), self.ret()))
+                    else:
+                        body.append('    { uint64_t t_ = %s; %s %s }' % (tv, ds, self.call('t_', name)))
                 self.const = {}
                 self.symreg = {}
             elif i.op == 0 and i.fn == 8:        # jr
@@ -1380,12 +1412,20 @@ def emit_data(img, blob, w):
     # address that the code forms at run time (GOT page plus offset) is a real, callable address for everyone,
     # native code included.  One section, so the distance to the image is exact; the libc layer's loader hook is
     # not needed, the constructor in code.c makes the jump area read-only.
-    lead = -(img.data_lo - img.tlo) % 4096
-    pad = lead + img.data_lo - img.tlo
-    w.write('\t.section .lift_%s,"awx",@progbits\n\t.balign 4096\n\t.globl __tramp_%s\n\t.hidden __tramp_%s\n__tramp_%s:\n' % (name, name, name, name))
-    for a, _ in img.funcs:
-        w.write('\t.org %d, 0xcc\n\tjmp %s\n' % (lead + a - img.tlo, img.entry(a)))
-    w.write('\t.org %d, 0xcc\n\t.globl __img_%s\n\t.hidden __img_%s\n__img_%s:\n' % (pad, name, name, name))
+    # The code area comes before the data, or after it for the few objects that were laid out that way (IGLOO's libgl).
+    label = lambda what: w.write('\t.globl %s_%s\n\t.hidden %s_%s\n%s_%s:\n' % ((what, name) * 3))
+    w.write('\t.section .lift_%s,"awx",@progbits\n\t.balign 4096\n' % name)
+
+    def code_area(base):                       # base: place of the address data_lo in the section
+        for a, _ in img.funcs:
+            w.write('\t.org %d, 0xcc\n\tjmp %s\n' % (base + a - img.data_lo, img.entry(a)))
+    if not img.data_first:
+        pad = img.data_lo - img.tlo + -(img.data_lo - img.tlo) % 4096
+        label('__tramp')
+        code_area(pad)
+        w.write('\t.org %d, 0xcc\n' % pad)
+        label('__tramp_end')
+    label('__img')
     off, total = 0, len(blob)
     while off < total:
         a = img.data_lo + off
@@ -1407,7 +1447,7 @@ def emit_data(img, blob, w):
                     t = g if kind == 'local' else g['value']
                     if t in img.fstart:
                         w.write(PTR + '%s\n' % img.entry(t))
-                    elif img.tlo - 0x10000 <= t < img.hi + 0x10000:
+                    elif img.a0 - 0x10000 <= t < img.a1 + 0x10000:
                         w.write(PTR + '__img_%s + %d\n' % (name, t - img.data_lo))
                     else:
                         w.write(PTR + '0x%x\n' % t)
@@ -1429,6 +1469,14 @@ def emit_data(img, blob, w):
             n += 1
         w.write('\t.byte %s\n' % ','.join(str(x) for x in blob[off:off + n]))
         off += n
+    if img.data_first:
+        page = (img.tlo - img.data_lo) & -4096
+        assert page >= total, 'code and data share a page'
+        w.write('\t.org %d, 0xcc\n' % page)
+        label('__tramp')
+        code_area(0)
+        w.write('\t.org %d, 0xcc\n' % ((img.thi - img.data_lo + 4095) & -4096))
+        label('__tramp_end')
     for s in e.dynsyms:
         if not s['name'] or not s['shndx'] or s['name'].startswith('.'):
             continue
@@ -1481,6 +1529,8 @@ def main():
             img.hooks[hit[0]] = native
         if a == '--replace':                  # an absent function is no error: the option goes with the library, not its version
             fn, native = args[i + 1].split('=')
+            if fn.startswith('0x'):                   # one without a name
+                img.replaced.update({int(fn, 16): native} if int(fn, 16) in img.fstart else {})
             img.replaced.update((x['value'], native) for x in img.elf.dynsyms if x['name'] == fn and x['shndx'] and x['value'] in img.fstart)
     if '--types' in args:
         print('typed records: %d' % img.load_types(args[args.index('--types') + 1], [args[i + 1] for i, a in enumerate(args) if a == '--like']))
@@ -1501,7 +1551,7 @@ def main():
     with open(out / 'code.c', 'w') as w:
         w.write('#include <stdint.h>\n#include <stdarg.h>\n#include <math.h>\n')
         w.write('extern void abort(void);\n')
-        w.write('extern void sincos(double, double *, double *);\n')
+        w.write('extern void sincos(double, double *, double *), sincosf(float, float *, float *);\n')
         w.write('extern long double strtold(const char *, char **);\n')
         w.write('static inline float FS(uint64_t v) { union { uint32_t u; float f; } x; x.u = (uint32_t)v; return x.f; }\n')
         w.write('static inline double FD(uint64_t v) { union { uint64_t u; double d; } x; x.u = v; return x.d; }\n')
@@ -1510,6 +1560,8 @@ def main():
         if PW == 4:                            # printf and its relations with the whole registers of the arguments (libc.so.1)
             w.write('extern int lift_printf(uint32_t, const uint64_t *), lift_fprintf(uint32_t, uint32_t, const uint64_t *), '
                     'lift_sprintf(uint32_t, uint32_t, const uint64_t *), lift_snprintf(uint32_t, uint32_t, uint32_t, const uint64_t *);\n')
+        if img.popped:
+            w.write('static __thread int lift_popped;\n')
         w.write('#define LTLS __attribute__((weak, tls_model("initial-exec")))\n'
                 '__thread uint64_t lift_fpa[8] LTLS; __thread uint64_t lift_fpr LTLS; __thread uint64_t lift_r3 LTLS;\n')
         if PW == 4:
@@ -1539,9 +1591,9 @@ def main():
                 'static inline uint64_t XO(uint64_t t) { uint64_t o = t - (uint64_t)(uintptr_t)IMG + 0x%xull; return o - 0x%xull < 0x%xull ? o : t; }\n' % (
                     img.data_lo, img.tlo, img.thi - img.tlo))
         w.write('static inline uint64_t XL(uint64_t t) { return t - 0x%xull < 0x%xull ? xl_find(t) : t; }\n' % (img.tlo, img.thi - img.tlo))
-        w.write('extern char __tramp_%s[] __attribute__((visibility("hidden")));\n' % name)
+        w.write('extern char __tramp_%s[] __attribute__((visibility("hidden"))), __tramp_end_%s[] __attribute__((visibility("hidden")));\n' % (name, name))
         w.write('extern int mprotect(void *, unsigned long, int);\n'
-                'static void __attribute__((constructor(102))) lift_tramp_%s(void) { mprotect(__tramp_%s, (unsigned long)(IMG - __tramp_%s), 5); }\n' % (name, name, name))
+                'static void __attribute__((constructor(102))) lift_tramp_%s(void) { mprotect(__tramp_%s, (unsigned long)(__tramp_end_%s - __tramp_%s), 5); }\n' % (name, name, name, name))
         # the typed class records, for native classes derived from them (lift_native_class in the libc layer)
         rows = []
         for k, (base, size, follow) in enumerate(sorted(img.class_recs)):

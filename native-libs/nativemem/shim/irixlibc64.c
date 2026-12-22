@@ -23,6 +23,7 @@
 #include <shadow.h>
 #include <grp.h>
 #include <signal.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <wchar.h>
 #include <sys/sysmacros.h>
@@ -866,8 +867,15 @@ static struct ipasswd *conv_pw(struct ipasswd *o, const struct passwd *p)
     o->pw_age = empty; o->pw_comment = empty; o->pw_gecos = p->pw_gecos; o->pw_dir = p->pw_dir; o->pw_shell = p->pw_shell;
     return o;
 }
-struct ipasswd *irix_getpwnam(const char *n) { static __thread struct ixpasswd o; return conv_pw(&o.p, getpwnam(n)); }
-struct ipasswd *irix_getpwuid(int u) { static __thread struct ixpasswd o; return conv_pw(&o.p, getpwuid((uid_t)u)); }
+/* with root's rights the password of the entry is the one in the shadow file (superimpose_shadow in IRIX's getpwent.c) */
+static struct ipasswd *with_shadow(struct ipasswd *o)
+{
+    struct spwd *s;
+    if (o && geteuid() == 0 && (s = getspnam(o->pw_name)) && s->sp_pwdp) o->pw_passwd = s->sp_pwdp;
+    return o;
+}
+struct ipasswd *irix_getpwnam(const char *n) { static __thread struct ixpasswd o; return with_shadow(conv_pw(&o.p, getpwnam(n))); }
+struct ipasswd *irix_getpwuid(int u) { static __thread struct ixpasswd o; return with_shadow(conv_pw(&o.p, getpwuid((uid_t)u))); }
 struct ipasswd *irix_getpwent(void) { static __thread struct ixpasswd o; return conv_pw(&o.p, getpwent()); }
 /* reading and writing files in the format of /etc/passwd, /etc/shadow and /etc/group: the stream is an IRIX one */
 struct ipasswd *irix_fgetpwent(struct ifile *f)
@@ -1201,17 +1209,19 @@ void *__rld_obj_head;
 /* the long double helpers: the lifter computes direct calls in place (lift_n64.py); these stand behind the GOT
  * slots only, for a call through a pointer, which nothing is known to make */
 NOT_HERE(__q_add) NOT_HERE(__q_sub) NOT_HERE(__q_mul) NOT_HERE(__q_div) NOT_HERE(__q_eq) NOT_HERE(__q_ge)
-NOT_HERE(__q_gt) NOT_HERE(__q_le) NOT_HERE(__q_lt) NOT_HERE(atold) NOT_HERE(__dcis)
+NOT_HERE(__q_gt) NOT_HERE(__q_le) NOT_HERE(__q_lt) NOT_HERE(atold) NOT_HERE(__dcis) NOT_HERE(__rcis)
 
 /* sgidladd: dlopen that adds the object's symbols to the global scope; sginap: sleep for a number of clock ticks */
 /* dlopen as rld does it: the name as it is, then with the version behind it (libfile.so is libfile.so.1 on disk), and
  * then both among our own libraries, for a fixed path such as /usr/lib32/internal that holds no native file */
 void *irix_dlopen(const char *name, int mode)
 {
+    void *h;
     int m = (mode & 2 ? RTLD_NOW : RTLD_LAZY) | (mode & 4 ? RTLD_GLOBAL : 0);      /* IRIX: LAZY 1, NOW 2, GLOBAL 4 */
     const char *base = name ? strrchr(name, '/') : 0;
     char b[1024];
-    void *h = dlopen(name, m);
+    if (name && (h = strrchr(name, '/') ? strrchr(name, '/') + 1 : name) && !strcmp(h, "libGLcore.so")) name = "libGL.so";      /* the driver's part: here in one library */
+    h = dlopen(name, m);
     if (h || !name) return h;
     snprintf(b, sizeof b, "%s.1", name);
     if ((h = dlopen(b, m)) || !base) return h;
@@ -1510,8 +1520,38 @@ char *_getpty(int *fd, int oflag, int mode, int nofork)
     *fd = m;
     return ptsname(m);
 }
+/* A program without root's rights sees "x" for a password and compares it with crypt(typed, "x"), as xlock does (on IRIX it ran
+ * as root).  PAM's helper answers for the user who asks, and only for that one: "x" comes back if the password is right. */
+static int own_password(const char *key)
+{
+    struct sigaction dfl = { .sa_handler = SIG_DFL }, ign = { .sa_handler = SIG_IGN }, chld, pip;
+    struct passwd *pw = getpwuid(getuid());
+    int fd[2], st = -1, r = -1;
+    pid_t p;
+    if (!pw || pipe(fd)) return 0;
+    sigaction(SIGCHLD, &dfl, &chld);
+    sigaction(SIGPIPE, &ign, &pip);
+    if ((p = fork()) == 0) {
+        int null = open("/dev/null", O_RDWR);
+        dup2(fd[0], 0); dup2(null, 1); dup2(null, 2);
+        closefrom(3);
+        execl("/sbin/unix_chkpwd", "unix_chkpwd", pw->pw_name, "nonull", (char *)0);
+        _exit(127);
+    }
+    close(fd[0]);
+    if (p > 0) {
+        size_t n = strlen(key) + 1;
+        st = write(fd[1], key, n) == (ssize_t)n ? 0 : -1;
+    }
+    close(fd[1]);
+    while (p > 0 && waitpid(p, &r, 0) < 0 && errno == EINTR) ;
+    sigaction(SIGCHLD, &chld, 0);
+    sigaction(SIGPIPE, &pip, 0);
+    return p > 0 && st == 0 && WIFEXITED(r) && WEXITSTATUS(r) == 0;
+}
 char *irix_crypt(const char *key, const char *salt)
 {
+    if (salt && !strcmp(salt, "x")) return key && geteuid() && own_password(key) ? "x" : "*0";
     static char *(*c)(const char *, const char *);
     if (!c) { void *h = dlopen("libcrypt.so.2", RTLD_NOW); if (!h) h = dlopen("libcrypt.so.1", RTLD_NOW); if (h) c = (char *(*)(const char *, const char *))dlsym(h, "crypt"); }
     return c ? c(key, salt) : 0;
@@ -1572,3 +1612,4 @@ int irix_killpg(int pg, int i) { return killpg(pg, sig_host(i)); }
 #include "irixlibc_x.inc"
 #include "irixlibc_sproc.inc"
 #include "irixlibc_misc.inc"
+#include "irixlibc_gl.inc"
