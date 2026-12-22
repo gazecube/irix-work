@@ -49,6 +49,7 @@ PROGS = {
     'windows': '/usr/sbin/windows',
     'iconcatalog': '/usr/sbin/iconcatalog',
     'iconcatalogedit': '/usr/sbin/iconcatalogedit',
+    'nedit': '/usr/sbin/nedit',
     'soundscheme': '/usr/sbin/soundscheme',
     'bgicons': '/usr/sbin/bgicons',
     'FLtoPopDB': '/usr/sbin/FLtoPopDB',
@@ -108,7 +109,12 @@ LINKS = {'/usr/sbin/ipanel': '../../usr/sysadm/bin/ipanel', '/usr/sbin/SoftwareM
 SOURCE = {'repaint-fm', 'ewmhd', 'xdnd-motif', 'screenshot', 'gfxinfo', 'bsh', 'chkconfig'}
 # files of this repository, as they are: path -> (source, mode)
 FILES = {'/usr/local/bin/sgi-session': ('desktop-integration/xsession/sgi-session', 0o755),
-         '/etc/udev/rules.d/61-console.rules': ('desktop-integration/xsession/61-console.rules', 0o644)}
+         '/etc/udev/rules.d/61-console.rules': ('desktop-integration/xsession/61-console.rules', 0o644),
+         # modern programs find fm and nedit
+         '/usr/local/bin/fm-filemanager1': ('desktop-integration/native/filemanager1/fm-filemanager1', 0o755),
+         '/usr/share/dbus-1/services/org.freedesktop.FileManager1.service': ('desktop-integration/native/filemanager1/org.freedesktop.FileManager1.service', 0o644),
+         '/usr/share/applications/sgi-fm.desktop': ('desktop-integration/applications/sgi-fm.desktop', 0o644),
+         '/usr/share/applications/sgi-nedit.desktop': ('desktop-integration/applications/sgi-nedit.desktop', 0o644)}
 SYSADM = {d: sorted(os.listdir('%s/usr/sysadm/%s' % (TREE, d))) if os.path.isdir('%s/usr/sysadm/%s' % (TREE, d)) else [] for d in ('catalogdso', 'paneldso', 'taskdso')}
 BY_NAME = {
     'libwioutil.so.1': ['libfile.so.1', 'libhttp.so.1', 'libftp.so.1'],
@@ -233,6 +239,15 @@ def install(ins, names):
         ins.write(path, open(os.path.join(REPO, f), 'rb').read(), mode)
     if len(names) == len(PROGS):
         links(ins, aliases())
+        for d, _, fs in os.walk(SRC + '/x-red'):               # SGI's pointers in red, as a theme for GTK and Qt
+            to = '/usr/share/icons/x-red' + d[len(SRC + '/x-red'):]
+            ins.makedirs(to)
+            for f in sorted(fs):
+                p = d + '/' + f
+                if os.path.islink(p):
+                    links(ins, {to + '/' + f: os.readlink(p)})
+                else:
+                    ins.write(to + '/' + f, open(p, 'rb').read(), 0o644)
     if 'bsh' in names:
         links(ins, {'/bin/bsh': '../sbin/bsh', '/usr/bin/bsh': '../../sbin/bsh'})
     if dropped:
