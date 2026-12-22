@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Install lifted (native i386) IRIX programs at their original paths.
+"""Install the native IRIX programs at their original paths.  "make install" calls this.
 
-    n32_install.py [--root DIR] [--apply] NAME...     install these programs ("all": every one there is;
-                                                      "menu": SGI's own Toolchest menu)
+    n32_install.py [--root DIR] [--apply] NAME...     install these programs ("all": every one there is; "menu": SGI's own
+                                                      Toolchest menu; "data": the files they read, from the IRIX tree)
     n32_install.py [--root DIR] [--apply] --undo      put back what was there before
 
 Without --apply it only says what it would do.
 
-The old runner of a program stays beside it as NAME_old.  The libraries the programs need go to /usr/lib32 and
-/usr/lib32/internal, where IRIX has them.  An old x86_64 library of the same name moves to /usr/lib/irix-recomp-old and
-leaves the list of installed old files (/usr/lib/irix-recomp.manifest), so old programs take theirs from the build tree.
-Nothing is deleted.  Every step is written to /usr/lib/irix-native.journal, which --undo reads backwards.
+An older file of the same name stays beside the new one as NAME_old.  The libraries the programs need go to /usr/lib32 and
+/usr/lib32/internal, where IRIX has them.  A library of the same name that is there already moves to /usr/lib/irix-recomp-old
+and leaves the list of installed old files (/usr/lib/irix-recomp.manifest), so old programs take theirs from the build tree.
+Data files never replace anything.  Nothing is deleted.  Every step is written to /usr/lib/irix-native.journal, which --undo
+reads backwards.
 """
 import json
 import os
@@ -19,11 +20,12 @@ import stat
 import subprocess
 import sys
 
-SRC = '/home/nekron/opt/claude-work/n32/live'
-TREE = '/home/nekron/Projects/irix-work/IRIX-TREE'
-GFXINFO = '/home/nekron/Projects/irix-work/desktop-integration/native/gfxinfo/gfxinfo'
-OLDPATH = b'/home/nekron/opt/claude-work/n32/live/lib\0'
-NEWPATH = b'/usr/lib32:/usr/lib32/internal:/usr/sysadm/adminclass\0'
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SRC = os.environ.get('NATIVE_BUILD') or os.path.join(REPO, 'build/native')
+TREE = os.environ.get('IRIX_TREE') or os.path.join(REPO, 'IRIX-TREE')
+# what is built has its own directories as library path, then this, which leaves room for IRIX's
+PAD = '/irix-library-path-goes-here' + '/' * 60
+NEWPATH = b'/usr/lib32:/usr/lib32/internal:/usr/sysadm/adminclass'
 OLDLIBS = '/usr/lib/irix-recomp-old'
 MANIFEST = '/usr/lib/irix-recomp.manifest'
 JOURNAL = '/usr/lib/irix-native.journal'
@@ -46,6 +48,7 @@ PROGS = {
     'background': '/usr/sbin/background',
     'windows': '/usr/sbin/windows',
     'iconcatalog': '/usr/sbin/iconcatalog',
+    'iconcatalogedit': '/usr/sbin/iconcatalogedit',
     'soundscheme': '/usr/sbin/soundscheme',
     'bgicons': '/usr/sbin/bgicons',
     'FLtoPopDB': '/usr/sbin/FLtoPopDB',
@@ -88,6 +91,9 @@ PROGS = {
     'chkconfig': '/sbin/chkconfig',
     'bsh': '/sbin/bsh',
     'repaint-fm': '/usr/local/bin/repaint-fm',
+    'ewmhd': '/usr/local/bin/ewmhd',
+    'xdnd-motif': '/usr/local/bin/xdnd-motif',
+    'screenshot': '/usr/local/bin/screenshot',
 }
 WITH = {'sysmgr': ['ghinvMain', 'memdetail', 'gfxinfo'], 'runcatalog': ['runtask', 'runexec', 'runpanel', 'runpriv', 'listProc', 'killproc']}
 # SGI's runpriv starts the helpers in privbin as root, for those whom /var/sysadm allows it; its own checks want everything owned by root
@@ -99,8 +105,11 @@ LIBDIRS = ['/usr/lib32/internal'] + ['/usr/sysadm/' + d for d in ('adminclass', 
 MENU = ['/usr/lib/X11/system.chestrc', '/usr/lib/X11/system.4Dwmrc', '/usr/sbin/winterm', '/usr/sbin/startconsole', '/usr/lib/desktop/togglexhost']
 LINKS = {'/usr/sbin/ipanel': '../../usr/sysadm/bin/ipanel', '/usr/sbin/SoftwareManager': 'swmgr', '/usr/bin/X11/xset': '../xset'}
 # built from source, not lifted
-SOURCE = {'repaint-fm': '/home/nekron/opt/claude-work/bin/repaint-fm', 'gfxinfo': GFXINFO, 'bsh': '/home/nekron/opt/claude-work/bsh/fresh/bsh', 'chkconfig': '/home/nekron/opt/claude-work/n32/t/src/chkconfig'}
-SYSADM = {d: sorted(os.listdir('%s/usr/sysadm/%s' % (TREE, d))) for d in ('catalogdso', 'paneldso', 'taskdso')}
+SOURCE = {'repaint-fm', 'ewmhd', 'xdnd-motif', 'screenshot', 'gfxinfo', 'bsh', 'chkconfig'}
+# files of this repository, as they are: path -> (source, mode)
+FILES = {'/usr/local/bin/sgi-session': ('desktop-integration/xsession/sgi-session', 0o755),
+         '/etc/udev/rules.d/61-console.rules': ('desktop-integration/xsession/61-console.rules', 0o644)}
+SYSADM = {d: sorted(os.listdir('%s/usr/sysadm/%s' % (TREE, d))) if os.path.isdir('%s/usr/sysadm/%s' % (TREE, d)) else [] for d in ('catalogdso', 'paneldso', 'taskdso')}
 BY_NAME = {
     'libwioutil.so.1': ['libfile.so.1', 'libhttp.so.1', 'libftp.so.1'],
     'libdmedia.so.1': ['libaudioconvert.so', 'libaudiorateconv.so'],
@@ -158,14 +167,16 @@ class Installer:
 
 def content(path):
     b = open(path, 'rb').read()
-    i = b.find(OLDPATH)
-    while i >= 0:                              # the copy's path is padded with zeros to the length of the build's
-        room = b[i:i + max(len(OLDPATH), len(NEWPATH))]
-        if room.rstrip(b'\0') != OLDPATH[:-1]:
-            sys.exit('no room for the library path in ' + path)
-        b = b[:i] + NEWPATH.ljust(len(room), b'\0') + b[i + len(room):]
-        i = b.find(OLDPATH)
+    i = b.find(PAD.encode() + b'\0')
+    while i >= 0:                              # the whole string that ends in PAD becomes IRIX's directories
+        start, end = b.rfind(b'\0', 0, i) + 1, i + len(PAD)
+        b = b[:start] + NEWPATH.ljust(end - start, b'\0') + b[end:]
+        i = b.find(PAD.encode() + b'\0')
     return b
+
+
+def library(name):
+    return next((p for p in ('%s/%s/%s' % (SRC, d, name) for d in ('lib', 'base')) if os.path.exists(p)), None)
 
 
 def needed(path):
@@ -179,8 +190,8 @@ def libraries(files):
     while todo:
         f = todo.pop()
         for n in needed(f) + BY_NAME.get(os.path.basename(f), []):
-            p = '%s/lib/%s' % (SRC, n)
-            if n not in seen and os.path.exists(p):
+            p = library(n)
+            if n not in seen and p:
                 seen.add(n)
                 todo.append(p)
     return sorted(seen)
@@ -193,9 +204,9 @@ def install(ins, names):
     for n in names:
         if n not in PROGS:
             sys.exit('unknown program %s; there are: %s' % (n, ' '.join(PROGS)))
-        files[n] = SOURCE.get(n) or '%s/bin/%s' % (SRC, n)
+        files[n] = '%s/bin/%s' % (SRC, n)
         if not os.path.exists(files[n]):
-            sys.exit('not built: %s' % files[n])
+            sys.exit('not built yet: %s (run make first)' % files[n])
     libs = libraries([f for n, f in files.items() if n not in SOURCE])
     print('libraries:')
     dropped = set()
@@ -207,7 +218,7 @@ def install(ins, names):
         if os.path.lexists(ins.at(path)) and path not in ins.ours:
             ins.move(path, '%s/%s' % (old, n))
             dropped.add(path)
-        ins.write(path, content('%s/lib/%s' % (SRC, n)), 0o755)
+        ins.write(path, content(library(n)), 0o755)
     print('programs:')
     for n in names:
         path = PROGS[n]
@@ -217,6 +228,11 @@ def install(ins, names):
         ins.write(path, content(files[n]), MODE.get(n, 0o755))
         for d in DIRS.get(n, []):
             ins.makedirs(d)
+    for path, (f, mode) in FILES.items() if len(names) == len(PROGS) else ():
+        ins.makedirs(os.path.dirname(path))
+        ins.write(path, open(os.path.join(REPO, f), 'rb').read(), mode)
+    if len(names) == len(PROGS):
+        links(ins, aliases())
     if 'bsh' in names:
         links(ins, {'/bin/bsh': '../sbin/bsh', '/usr/bin/bsh': '../../sbin/bsh'})
     if dropped:
@@ -233,6 +249,26 @@ def install(ins, names):
                     w.write('\n'.join(left))
                 os.chmod(ins.at(MANIFEST) + '.new', stat.S_IMODE(os.stat(ins.at(MANIFEST)).st_mode))
                 os.rename(ins.at(MANIFEST) + '.new', ins.at(MANIFEST))
+
+
+def aliases():
+    """IRIX's other names of our programs (colorscheme is schemebr, inform is xconfirm): links of the tree that lead to one."""
+    top, ours, found = os.path.realpath(TREE), set(PROGS.values()), {}
+    for d in ('/usr/sbin', '/usr/bin/X11', '/usr/bin', '/sbin', '/bin', '/usr/sysadm/bin'):
+        for f in sorted(os.listdir(TREE + d)) if os.path.isdir(TREE + d) else ():
+            p = '%s%s/%s' % (TREE, d, f)
+            if os.path.islink(p) and os.path.realpath(p)[len(top):] in ours:
+                found['%s/%s' % (d, f)] = os.readlink(p)
+    return found
+
+
+def data(ins):
+    """Icons, file types, resources, manual pages: what IRIX's programs read, if it is not there yet."""
+    print('data files:', flush=True)
+    r = subprocess.run([sys.executable, '-B', os.path.join(REPO, 'desktop-integration/install-guest-data.py'), '--src', TREE, '--dest', ins.root or '/']
+                       + (['--apply'] if ins.apply else []))
+    if r.returncode:
+        sys.exit('the data files could not be installed')
 
 
 def menu(ins):
@@ -282,12 +318,12 @@ def undo(ins):
         os.rename(ins.at(JOURNAL), ins.at(JOURNAL) + '.undone')
 
 
-def main():
-    a = sys.argv[1:]
+def main(argv=None):
+    a = sys.argv[1:] if argv is None else list(argv)
     root = '/'
     if '--root' in a:
         i = a.index('--root')
-        root = a[i + 1]
+        root = os.path.abspath(a[i + 1])
         del a[i:i + 2]
     apply, back = '--apply' in a, '--undo' in a
     names = [x for x in a if not x.startswith('--')]
@@ -299,11 +335,21 @@ def main():
     if back:
         undo(ins)
     else:
+        # IRIX's 32-bit libraries live in /usr/lib32.  Some distributions keep their own there (Arch, multilib Debian): SGI's libXt
+        # and libGL would push those aside and break the host's 32-bit programs.
+        if any(os.path.exists(ins.at('/usr/lib32/' + f)) for f in ('libc.so.6', 'ld-linux.so.2')):
+            sys.exit('/usr/lib32 holds the 32-bit libraries of this Linux distribution, but IRIX has its own there.\n'
+                     'Install into a directory of its own (make install DESTDIR=/some/where, then use it as a root), or on a system\n'
+                     'that keeps its 32-bit libraries in /usr/lib, as Gentoo does.')
+        with_data = 'data' in names
+        names = [n for n in names if n != 'data']
         if 'menu' in names:
             menu(ins)
             names.remove('menu')
         if names:
             install(ins, names)
+        if with_data:                          # after the programs: the Icon Catalog lists those that are there
+            data(ins)
     print('done.' if apply else 'nothing changed; add --apply to do it.')
 
 

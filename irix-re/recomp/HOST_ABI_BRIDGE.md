@@ -1,5 +1,9 @@
 # Host ABI bridge for translated IRIX libraries
 
+> **DEPRECATED (December 2026).** This is part of the old guest-memory runtime. It gets no new features and no
+> fixes, and will be removed once nothing needs it any more. The native path replaces it: see the
+> [README at the top](../../README.md) and run `make` there.
+
 ## Current state
 
 `build_core_stack.py` translates the N32 `libXt.a`, `libXm.a`, `libSgm.a`,

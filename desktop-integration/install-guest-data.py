@@ -51,7 +51,7 @@ def main():
     src = os.path.realpath(a.src)
     dest = a.dest.rstrip("/") or "/"
     roots = a.root or DEFAULT_ROOTS
-    if a.apply and os.geteuid() != 0:
+    if a.apply and dest == "/" and os.geteuid() != 0:
         print("--apply needs root (sudo -n %s --apply)" % sys.argv[0],
               file=sys.stderr)
         return 1
@@ -82,6 +82,13 @@ def main():
                 if os.path.lexists(t):
                     stats["exists"] += 1
                     continue
+                if "/iconcatalog/pages/" in "/" + rel and os.path.islink(s):
+                    # An entry of the Icon Catalog is a link to its program: no program, no entry (it comes with a later run).
+                    to = os.readlink(s)
+                    if not os.path.exists(os.path.join(dest, to.lstrip("/")) if to.startswith("/")
+                                          else os.path.join(os.path.dirname(t), to)):
+                        stats["skip"] += 1
+                        continue
                 if not os.path.islink(s) and is_mips_elf(s):
                     stats["elf"] += 1
                     continue
@@ -96,7 +103,8 @@ def main():
                     else:
                         shutil.copyfile(s, t)
                         os.chmod(t, os.stat(s).st_mode & 0o7755)
-                        os.chown(t, 0, 0)
+                        if os.geteuid() == 0:
+                            os.chown(t, 0, 0)
                     made.append(os.path.relpath(t, dest) if dest != "/" else t[1:])
 
     print("new=%(new)d already-on-host=%(exists)d mips-elf-skipped=%(elf)d "

@@ -1,5 +1,6 @@
 #!/bin/bash
 # Published prod installer with reviewed signing keys and compatible, completed releases.
+echo "note: this installs the old guest-memory runtime, which is DEPRECATED; see README.md (make, make install)" >&2
 set -euo pipefail
 
 if [[ $# != 0 ]]; then

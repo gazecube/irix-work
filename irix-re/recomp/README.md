@@ -1,5 +1,12 @@
 # IRIX static recompilation bootstrap
 
+> **DEPRECATED (December 2026).** This is part of the old guest-memory runtime. It gets no new features and no
+> fixes, and will be removed once nothing needs it any more. The native path replaces it: see the
+> [README at the top](../../README.md) and run `make` there.
+>
+> Not deprecated in this directory, because the native path is built with them: `tools/lift_n64.py`,
+> `tools/lift64_mem.h`, `tools/n64_types.py`, `tools/n64_protos.py`, `tools/elf_n32.py` and `runtime/IrixKernelInfo.c`.
+
 This directory is the execution-first path for IID. The original IRIX N32
 machine code remains authoritative. MIPS code is translated ahead of time and
 runs against a small compatibility runtime; clean recovered implementations

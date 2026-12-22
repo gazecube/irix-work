@@ -1,5 +1,9 @@
 # Desktop bootstrap checkpoint
 
+> **DEPRECATED (December 2026).** This is part of the old guest-memory runtime. It gets no new features and no
+> fixes, and will be removed once nothing needs it any more. The native path replaces it: see the
+> [README at the top](../../README.md) and run `make` there.
+
 This file records the live translated IRIX 6.5 desktop bootstrap state so the
 runtime work can be resumed without reconstructing the execution trace.
 

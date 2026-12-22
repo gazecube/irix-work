@@ -1,6 +1,7 @@
 #!/bin/bash
 # Install support files for the native runners installed by install-native.sh.
 # Never restarts the display manager. Existing installed runners are preserved.
+echo "note: this installs the old guest-memory runtime, which is DEPRECATED; see README.md (make, make install)" >&2
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 if [ "${1:-}" != --apply ]; then

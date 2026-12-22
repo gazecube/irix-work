@@ -36,3 +36,6 @@ irix-re/kernel/modules.order
 /MFBX/build-asan/
 /native-libs/build/
 /slider-sweep/
+
+# additions of your own to the Makefile
+/local.mk

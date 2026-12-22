@@ -1,4 +1,5 @@
 #!/bin/bash
+echo "note: this installs the old guest-memory runtime, which is DEPRECATED; see README.md (make, make install)" >&2
 set -u
 usage() {
     cat <<'EOF'
