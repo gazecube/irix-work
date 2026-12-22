@@ -13,9 +13,10 @@
 #include <X11/extensions/shape.h>
 #include <X11/extensions/Xdbe.h>
 #endif
+#include "IrixX11XkbEvent.h"
 #include <stdio.h>
-#include <stdlib.h>
 #include <time.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define IRIX_X11_MAX_DISPLAYS 16u
@@ -837,6 +838,51 @@ static void bridge__IrixXkbDisplayInit(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
     cpu->gpr[2] = d ? 1u : 0u;
 }
 
+/* XKB bell entry points dereference private Display data in SGI Xlib. */
+static void bridge_XkbBell(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
+{
+    Display *d = display_from_guest((uint32_t)cpu->gpr[4]);
+    (void)rt;
+    cpu->gpr[2] = d ? XkbBell(d, (Window)(uint32_t)cpu->gpr[5],
+                             (int32_t)cpu->gpr[6], (Atom)(uint32_t)cpu->gpr[7]) : False;
+}
+static void bridge_XkbBellEvent(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
+{
+    Display *d = display_from_guest((uint32_t)cpu->gpr[4]);
+    (void)rt;
+    cpu->gpr[2] = d ? XkbBellEvent(d, (Window)(uint32_t)cpu->gpr[5],
+                                  (int32_t)cpu->gpr[6], (Atom)(uint32_t)cpu->gpr[7]) : False;
+}
+static void bridge_XkbForceBell(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
+{
+    Display *d = display_from_guest((uint32_t)cpu->gpr[4]);
+    (void)rt;
+    cpu->gpr[2] = d ? XkbForceBell(d, (int32_t)cpu->gpr[5]) : False;
+}
+static void bridge_XkbDeviceBell(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
+{
+    Display *d = display_from_guest((uint32_t)cpu->gpr[4]);
+    (void)rt;
+    cpu->gpr[2] = d ? XkbDeviceBell(d, (Window)(uint32_t)cpu->gpr[5],
+        (int32_t)cpu->gpr[6], (int32_t)cpu->gpr[7], (int32_t)cpu->gpr[8],
+        (int32_t)cpu->gpr[9], (Atom)(uint32_t)cpu->gpr[10]) : False;
+}
+static void bridge_XkbDeviceBellEvent(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
+{
+    Display *d = display_from_guest((uint32_t)cpu->gpr[4]);
+    (void)rt;
+    cpu->gpr[2] = d ? XkbDeviceBellEvent(d, (Window)(uint32_t)cpu->gpr[5],
+        (int32_t)cpu->gpr[6], (int32_t)cpu->gpr[7], (int32_t)cpu->gpr[8],
+        (int32_t)cpu->gpr[9], (Atom)(uint32_t)cpu->gpr[10]) : False;
+}
+static void bridge_XkbForceDeviceBell(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
+{
+    Display *d = display_from_guest((uint32_t)cpu->gpr[4]);
+    (void)rt;
+    cpu->gpr[2] = d ? XkbForceDeviceBell(d, (int32_t)cpu->gpr[5],
+        (int32_t)cpu->gpr[6], (int32_t)cpu->gpr[7], (int32_t)cpu->gpr[8]) : False;
+}
+
 static void bridge_XkbKeysymToModifiers(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 {
     Display *d = display_from_guest((uint32_t)cpu->gpr[4]);
@@ -870,6 +916,81 @@ static void bridge_XkbGetUpdatedMap(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
     cpu->gpr[2] = desc ? Success : BadAlloc;
     if (desc)
         XkbFreeKeyboard(desc, XkbAllComponentsMask, True);
+}
+
+/* XkbControlsRec contains no pointers and has the same field offsets on
+ * N32 and the host; convert its multibyte fields instead of passing guest
+ * storage to host Xlib. XkbDescRec itself contains guest pointers. */
+static void xkb_controls_copy(IrixGuestRuntime *rt, IrixGuestAddr g,
+                              XkbControlsRec *c, int to_guest)
+{
+    static const unsigned shorts[] = { 6, 10, 16, 18, 20, 22, 24, 26,
+        28, 30, 32, 34, 36, 38, 40 };
+    static const unsigned ints[] = { 12, 44, 48 };
+    unsigned i;
+    unsigned char *bytes = (unsigned char *)c;
+    if (to_guest) memcpy(irix_guest_ptr(rt, g, sizeof(*c)), c, sizeof(*c));
+    else memcpy(c, irix_guest_ptr(rt, g, sizeof(*c)), sizeof(*c));
+    for (i=0; i<sizeof(shorts)/sizeof(shorts[0]); ++i) {
+        uint16_t v;
+        if (to_guest) { memcpy(&v, bytes+shorts[i], 2); irix_guest_write16be(rt,g+shorts[i],v); }
+        else { v=irix_guest_read16be(rt,g+shorts[i]); memcpy(bytes+shorts[i],&v,2); }
+    }
+    for (i=0; i<sizeof(ints)/sizeof(ints[0]); ++i) {
+        uint32_t v;
+        if (to_guest) { memcpy(&v,bytes+ints[i],4); wr32(rt,g+ints[i],v); }
+        else { v=irix_guest_read32be(rt,g+ints[i]); memcpy(bytes+ints[i],&v,4); }
+    }
+}
+static void bridge_XkbGetControls(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
+{
+    Display *d=display_from_guest((uint32_t)cpu->gpr[4]);
+    IrixGuestAddr g=(uint32_t)cpu->gpr[6], controls;
+    XkbDescRec desc={0};
+    int status=BadValue;
+    if (d && g && irix_guest_ptr(rt,g,40)) {
+        desc.device_spec=irix_guest_read16be(rt,g+6);
+        status=XkbGetControls(d,(unsigned long)(uint32_t)cpu->gpr[5],&desc);
+        if (status==Success && desc.ctrls) {
+            controls=irix_guest_read32be(rt,g+12);
+            if (!controls) { controls=tmp_alloc(sizeof(*desc.ctrls)); wr32(rt,g+12,controls); }
+            if (controls && irix_guest_ptr(rt,controls,sizeof(*desc.ctrls)))
+                xkb_controls_copy(rt,controls,desc.ctrls,1);
+            else status=BadAlloc;
+        }
+        XkbFreeControls(&desc,XkbAllControlsMask,True);
+    }
+    cpu->gpr[2]=status;
+}
+static void bridge_XkbSetControls(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
+{
+    Display *d=display_from_guest((uint32_t)cpu->gpr[4]);
+    IrixGuestAddr g=(uint32_t)cpu->gpr[6], controls=g?irix_guest_read32be(rt,g+12):0;
+    XkbDescRec desc={0}; XkbControlsRec c={0};
+    cpu->gpr[2]=False;
+    if (d && controls && irix_guest_ptr(rt,controls,sizeof(c))) {
+        desc.device_spec=irix_guest_read16be(rt,g+6); desc.ctrls=&c;
+        xkb_controls_copy(rt,controls,&c,0);
+        cpu->gpr[2]=XkbSetControls(d,(unsigned long)(uint32_t)cpu->gpr[5],&desc);
+    }
+}
+static void bridge_XkbSetAutoResetControls(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
+{
+    Display *d=display_from_guest((uint32_t)cpu->gpr[4]);
+    IrixGuestAddr ga=(uint32_t)cpu->gpr[6], gv=(uint32_t)cpu->gpr[7];
+    unsigned a=ga?irix_guest_read32be(rt,ga):0, v=gv?irix_guest_read32be(rt,gv):0;
+    cpu->gpr[2]=d?XkbSetAutoResetControls(d,(unsigned)cpu->gpr[5],ga?&a:0,gv?&v:0):False;
+    if(ga)wr32(rt,ga,a); if(gv)wr32(rt,gv,v);
+}
+
+/* XKB subscriptions belong to the host Display, whose private XKB state
+ * cannot be accessed through the guest public Display shadow. */
+static void bridge_XkbSelectEvents(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
+{
+    Display *d = display_from_guest((uint32_t)cpu->gpr[4]);
+    (void)rt;
+    cpu->gpr[2] = d ? XkbSelectEvents(d, (unsigned int)cpu->gpr[5],
+        (unsigned int)cpu->gpr[6], (unsigned int)cpu->gpr[7]) : False;
 }
 
 static void bridge_XkbSelectEventDetails(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
@@ -1014,10 +1135,37 @@ static void bridge_XFlush(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
                                                                       guest_display);
 }
 
+/*
+ * Some programs sync after every drawn line (xwsh: one XSync per terminal row, so a full-screen scroll
+ * is ~50 server round trips).  For those the runner sets irix_x11_lazy_sync_ms: a real round trip
+ * happens at most that often and in between the requests are only flushed, so the server still gets
+ * everything promptly.  0 (the default) keeps XSync exact.
+ */
+unsigned irix_x11_lazy_sync_ms;
+
+int irix_x11_lazy_sync_due(void)
+{
+    static struct timespec last;
+    struct timespec now;
+    long long ms;
+
+    if (!irix_x11_lazy_sync_ms) return 1;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    ms = (long long)(now.tv_sec - last.tv_sec) * 1000 + (now.tv_nsec - last.tv_nsec) / 1000000;
+    if (ms < (long long)irix_x11_lazy_sync_ms) return 0;
+    last = now;
+    return 1;
+}
+
 static void bridge_XSync(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 {
     IrixGuestAddr guest_display = (uint32_t)cpu->gpr[4];
     Display *d = display_from_guest(guest_display);
+    if (d && !cpu->gpr[5] && !irix_x11_lazy_sync_due()) {
+        XFlush(d);
+        cpu->gpr[2] = 0;
+        return;
+    }
     cpu->gpr[2] = d ? (uint32_t)XSync(d, (Bool)cpu->gpr[5])
                      : (uint32_t)irix_x11_window_sync_guest_display(rt, cpu,
                                                                      guest_display);
@@ -1135,37 +1283,10 @@ void irix_x11_trace_event(const XEvent *e, const char *via)
     if (on < 0) on = getenv("IRIX_TRACE_GRAB") != 0;
     if (!on || !e) return;
     switch (e->type) {
-/*
- * Some programs sync after every drawn line (xwsh: one XSync per terminal row, so a full-screen scroll
- * is ~50 server round trips).  For those the runner sets irix_x11_lazy_sync_ms: a real round trip
- * happens at most that often and in between the requests are only flushed, so the server still gets
- * everything promptly.  0 (the default) keeps XSync exact.
- */
-unsigned irix_x11_lazy_sync_ms;
-
-int irix_x11_lazy_sync_due(void)
-{
-    static struct timespec last;
-    struct timespec now;
-    long long ms;
-
-    if (!irix_x11_lazy_sync_ms) return 1;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    ms = (long long)(now.tv_sec - last.tv_sec) * 1000 + (now.tv_nsec - last.tv_nsec) / 1000000;
-    if (ms < (long long)irix_x11_lazy_sync_ms) return 0;
-    last = now;
-    return 1;
-}
-
     case ButtonPress:
     case ButtonRelease:
         fprintf(stderr, "EV[%s] %s win=%08lx sub=%08lx button=%u state=%04x t=%lu\n", via,
                 e->type == ButtonPress ? "ButtonPress" : "ButtonRelease",
-    if (d && !cpu->gpr[5] && !irix_x11_lazy_sync_due()) {
-        XFlush(d);
-        cpu->gpr[2] = 0;
-        return;
-    }
                 (unsigned long)e->xbutton.window, (unsigned long)e->xbutton.subwindow,
                 e->xbutton.button, e->xbutton.state, (unsigned long)e->xbutton.time);
         break;
@@ -1189,6 +1310,7 @@ static int write_xevent(IrixGuestRuntime *rt, IrixGuestAddr a, const XEvent *e)
     irix_x11_trace_event(e, "xevent");
     if (!a || !e || !irix_guest_ptr(rt, a, IRIX_XEVENT_SIZE)) return 0;
     memset(irix_guest_ptr(rt, a, IRIX_XEVENT_SIZE), 0, IRIX_XEVENT_SIZE);
+    if (irix_x11_write_xkb_bell(rt, a, display_to_guest(e->xany.display), e)) return !rt->trapped;
     wr32(rt, a + 0u, (uint32_t)e->xany.type);
     wr32(rt, a + 4u, (uint32_t)e->xany.serial);
     wr32(rt, a + 8u, (uint32_t)e->xany.send_event);
@@ -1576,6 +1698,69 @@ static void bridge_XNextEvent(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
     cpu->gpr[2] = 0;
 }
 
+/* Rebindings belong to the same host-Display namespace as XLookupString.
+ * Keep them bridge-owned: Xlib's legacy XRebindKeysym recomputes bindings
+ * inside XRefreshKeyboardMapping and can recursively enter XKB's display
+ * lock. Resolve modifier symbols outside that internal lock instead. */
+typedef struct IrixKeyBinding {
+    Display *display;
+    KeySym keysym;
+    unsigned modifiers;
+    size_t length;
+    unsigned char *text;
+    struct IrixKeyBinding *next;
+} IrixKeyBinding;
+static IrixKeyBinding *key_bindings;
+
+static void bridge_XRebindKeysym(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
+{
+    Display *d = display_from_guest((uint32_t)cpu->gpr[4]);
+    KeySym keysym = (uint32_t)cpu->gpr[5];
+    IrixGuestAddr modifiers = (uint32_t)cpu->gpr[6];
+    int count = (int32_t)cpu->gpr[7], bytes = (int32_t)cpu->gpr[9], i;
+    unsigned mask = 0;
+    const unsigned char *text;
+    unsigned char *copy;
+    IrixKeyBinding *binding;
+    cpu->gpr[2] = 0;
+    if (!d || count < 0 || count > 256 || bytes < 0 || bytes > 1048576 ||
+        (count && !irix_guest_ptr(rt, modifiers, (size_t)count * 4))) return;
+    text = bytes ? irix_guest_ptr(rt, (uint32_t)cpu->gpr[8], (size_t)bytes) : NULL;
+    if (bytes && !text) return;
+    for (i = 0; i < count; ++i)
+        mask |= XkbKeysymToModifiers(d, irix_guest_read32be(rt, modifiers + (uint32_t)i * 4));
+    copy = bytes ? malloc((size_t)bytes) : NULL;
+    if (bytes && !copy) return;
+    if (bytes) memcpy(copy, text, (size_t)bytes);
+    for (binding = key_bindings; binding; binding = binding->next)
+        if (binding->display == d && binding->keysym == keysym && binding->modifiers == mask) break;
+    if (!binding) {
+        binding = calloc(1, sizeof(*binding));
+        if (!binding) { free(copy); return; }
+        binding->display = d; binding->keysym = keysym; binding->modifiers = mask;
+        binding->next = key_bindings; key_bindings = binding;
+    }
+    free(binding->text); binding->text = copy; binding->length = (size_t)bytes;
+}
+
+static int lookup_key_binding(Display *display, XKeyEvent *event, KeySym keysym,
+                              char *buffer, int capacity, int original)
+{
+    IrixKeyBinding *binding;
+    unsigned state = event->state & 0xffu;
+    if (capacity < 0) return original;
+    for (binding = key_bindings; binding; binding = binding->next) {
+        if (binding->display == display && binding->keysym == keysym &&
+            binding->modifiers == state) {
+            size_t n = binding->length;
+            if (n > (size_t)capacity) n = (size_t)capacity;
+            if (n && buffer) memcpy(buffer, binding->text, n);
+            return (int)n;
+        }
+    }
+    return original;
+}
+
 static void bridge_XLookupKeysym(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 {
     XKeyEvent e;
@@ -1601,7 +1786,8 @@ static void bridge_XLookupString(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
         cpu->gpr[2] = 0;
         return;
     }
-    rc = XLookupString(&e, buf, bytes, keysym_addr ? &ks : NULL, NULL);
+    rc = XLookupString(&e, buf, bytes, &ks, NULL);
+    rc = lookup_key_binding(e.display, &e, ks, buf, bytes, rc);
     if (getenv("IRIX_TRACE_KEYS"))
         fprintf(stderr, "IRIX KEY: XLookupString keycode=%u state=%#x type=%d -> keysym=%#lx bytes=%d\n",
                 e.keycode, e.state, e.type, (unsigned long)ks, rc);
@@ -1729,16 +1915,25 @@ static void bridge_XMapWindow(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
     Window w = (Window)(uint32_t)cpu->gpr[5];
     XWindowAttributes wa;
     (void)rt;
-    if (d && XGetWindowAttributes(d, w, &wa) && wa.visual &&
+    if (d && XGetWindowAttributes(d, w, &wa) && wa.depth == 32 && wa.visual &&
         irix_gl_is_overlay_visual(d, XScreenNumberOfScreen(wa.screen),
                                   XVisualIDFromVisual(wa.visual)) &&
         !(getenv("IRIX_GL_OVERLAY_MAP") && compositor_running(d, XScreenNumberOfScreen(wa.screen)))) {
-        cpu->gpr[2] = 1;
-        return;
+        if (!getenv("IRIX_GL_OVERLAY_SHAPE")) {
+            cpu->gpr[2] = 1;
+            return;
+        }
+        /* Shape mode: the overlay is shown, cut down to its opaque pixels by
+         * the GL bridge after each flush.  Start empty, and let pointer
+         * events fall through to the window below. */
+        XShapeCombineRectangles(d, w, ShapeBounding, 0, 0, NULL, 0, ShapeSet, Unsorted);
+        XShapeCombineRectangles(d, w, ShapeInput, 0, 0, NULL, 0, ShapeSet, Unsorted);
     }
     cpu->gpr[2] = d ? (uint32_t)XMapWindow(d, w) : 0;
-    /* an overlay is a sibling of its GL window on the host: keep it on top */
-    if (d && XGetWindowAttributes(d, w, &wa) && wa.visual &&
+    /* Only the emulated ARGB overlay is a sibling that must follow its GL
+     * window. Native plane windows retain the application's stacking order;
+     * fm's full-screen desktop can itself use the native overlay visual. */
+    if (d && XGetWindowAttributes(d, w, &wa) && wa.depth == 32 && wa.visual &&
         irix_gl_is_overlay_visual(d, XScreenNumberOfScreen(wa.screen),
                                   XVisualIDFromVisual(wa.visual)))
         XRaiseWindow(d, w);
@@ -2158,13 +2353,6 @@ static void bridge_XSetSelectionOwner(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
     cpu->gpr[2]=d?(uint32_t)XSetSelectionOwner(d,(Atom)(uint32_t)cpu->gpr[5],(Window)(uint32_t)cpu->gpr[6],(Time)(uint32_t)cpu->gpr[7]):0;
 }
 
-static void bridge_XGetSelectionOwner(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
-{
-    Display *d=display_from_guest((uint32_t)cpu->gpr[4]); (void)rt;
-    cpu->gpr[2]=d?(uint32_t)XGetSelectionOwner(d,(Atom)(uint32_t)cpu->gpr[5]):0;
-}
-
-static void bridge_XDeleteProperty(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 static void bridge_XConvertSelection(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 {
     Display *d=display_from_guest((uint32_t)cpu->gpr[4]); (void)rt;
@@ -2177,6 +2365,13 @@ static void bridge_XConvertSelection(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
     cpu->gpr[2]=0;
 }
 
+static void bridge_XGetSelectionOwner(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
+{
+    Display *d=display_from_guest((uint32_t)cpu->gpr[4]); (void)rt;
+    cpu->gpr[2]=d?(uint32_t)XGetSelectionOwner(d,(Atom)(uint32_t)cpu->gpr[5]):0;
+}
+
+static void bridge_XDeleteProperty(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 {
     Display *d=display_from_guest((uint32_t)cpu->gpr[4]); (void)rt;
     cpu->gpr[2]=d?(uint32_t)XDeleteProperty(d,(Window)(uint32_t)cpu->gpr[5],(Atom)(uint32_t)cpu->gpr[6]):0;
@@ -2513,7 +2708,8 @@ IrixGuestFunction irix_x11_extra_lookup(const char *name)
     if(!strcmp(name,"XChangeWindowAttributes")) return irix_x11_window_bridge_lookup(name);
     MAP(XDisplayWidth); MAP(XDisplayHeight); MAP(XDefaultDepth); MAP(XBlackPixel); MAP(XWhitePixel); MAP(XDefaultColormap);
     if(!strcmp(name, "_IrixXkbDisplayInit")) return bridge__IrixXkbDisplayInit;
-    MAP(XkbKeysymToModifiers); MAP(XkbGetUpdatedMap); MAP(XkbSelectEventDetails); MAP(XkbQueryExtension); MAP(XkbUseExtension); MAP(XInitExtension); MAP(XAddExtension); MAP(XQueryExtension); MAP(XInternAtom); MAP(XGetAtomName); MAP(XLoadQueryFont); MAP(XFlush); MAP(XSync); MAP(XPending); MAP(XNextEvent); MAP(XWindowEvent); MAP(XCheckWindowEvent); MAP(XFilterEvent); MAP(XEventsQueued); MAP(_XEventsQueued); MAP(XBell); MAP(XLookupKeysym); MAP(XLookupString); MAP(XGrabKeyboard); MAP(XUngrabKeyboard); MAP(XGrabPointer); MAP(XUngrabPointer);
+    MAP(XkbBell); MAP(XkbBellEvent); MAP(XkbForceBell); MAP(XkbDeviceBell); MAP(XkbDeviceBellEvent); MAP(XkbForceDeviceBell);
+    MAP(XkbKeysymToModifiers); MAP(XkbGetUpdatedMap); MAP(XkbGetControls); MAP(XkbSetControls); MAP(XkbSetAutoResetControls); MAP(XkbSelectEvents); MAP(XkbSelectEventDetails); MAP(XkbQueryExtension); MAP(XkbUseExtension); MAP(XInitExtension); MAP(XAddExtension); MAP(XQueryExtension); MAP(XInternAtom); MAP(XGetAtomName); MAP(XLoadQueryFont); MAP(XFlush); MAP(XSync); MAP(XPending); MAP(XNextEvent); MAP(XWindowEvent); MAP(XCheckWindowEvent); MAP(XFilterEvent); MAP(XEventsQueued); MAP(_XEventsQueued); MAP(XBell); MAP(XRebindKeysym); MAP(XLookupKeysym); MAP(XLookupString); MAP(XGrabKeyboard); MAP(XUngrabKeyboard); MAP(XGrabPointer); MAP(XUngrabPointer);
     MAP(XCreateSimpleWindow); MAP(XDestroyWindow); MAP(XMapWindow); MAP(XMapRaised); MAP(XUnmapWindow); MAP(XRaiseWindow); MAP(XLowerWindow);
     MAP(XMoveWindow); MAP(XResizeWindow); MAP(XMoveResizeWindow); MAP(XConfigureWindow); MAP(XSelectInput); MAP(XSetWindowBackground); MAP(XSetWindowBorder); MAP(XClearWindow); MAP(XClearArea);
     MAP(XStoreName); MAP(XSetIconName); MAP(XCreatePixmap); MAP(XFreePixmap); MAP(XCreateGC); MAP(XChangeGC); MAP(XGetGCValues); MAP(XCopyGC); MAP(XFreeGC);

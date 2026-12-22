@@ -374,6 +374,9 @@ static int host_xt_get_scalar(IrixHostAbiContext *context,
                               const char *name, uint32_t *value);
 static void host_sync_guest_geometry(IrixHostAbiContext *context,
                                      IrixHostOpaqueHandle *handle);
+static Widget host_motif_return_widget(IrixHostOpaqueHandle *parent,
+                                       uint32_t guest_widget,
+                                       const char *class_symbol);
 
 typedef struct IrixN32XrmOptionDescRec {
     uint32_t option;
@@ -477,6 +480,8 @@ static IrixHostMotifClassFacade g_host_motif_classes[] = {
     { "xmPanedWindowWidgetClass", "XmPanedWindow", "xmManagerWidgetClass", 0x1cu },
     { "xmFormWidgetClass", "XmForm", "xmManagerWidgetClass", 0x1cu },
     { "xmRowColumnWidgetClass", "XmRowColumn", "xmManagerWidgetClass", 0x0cu },
+    { "xmDragContextClass", "XmDragContext", "objectClass", 0x00u },
+    { "xmDropTransferObjectClass", "XmDropTransfer", "objectClass", 0x00u },
     { "xmMessageBoxWidgetClass", "XmMessageBox", "xmManagerWidgetClass", 0x0cu },
     { "xmFileSelectionBoxWidgetClass", "XmFileSelectionBox", "xmManagerWidgetClass", 0x0cu },
     { "xmMenuShellWidgetClass", "XmMenuShell", "overrideShellWidgetClass", 0x24u },
@@ -4220,6 +4225,13 @@ void XtVaGetValues(Widget widget, ...)
             uint32_t guest_value = 0;
             int status = host_xt_get_scalar(context, handle, name,
                                               &guest_value);
+            if (!status && !guest_value &&
+                host_resource_matches(name, "cancelButton")) {
+                uint32_t child_args[2] = { handle->guest_address,
+                                            XmDIALOG_CANCEL_BUTTON };
+                (void)irix_host_abi_context_call(context,
+                    "XmMessageBoxGetChild", child_args, 2, &guest_value);
+            }
             if (getenv("IRIX_HOST_ABI_TRACE_WIDGETS") &&
                 font_resource)
                 fprintf(stderr,
@@ -5233,6 +5245,40 @@ void XtRealizeWidget(Widget widget)
     pthread_mutex_lock(&g_host_handle_mutex);
     handle = host_handle_find(widget, IRIX_HOST_HANDLE_WIDGET);
     if (handle) {
+        /* XfeFrameShell's native Realize method supplies these defaults
+         * before delegating to TopLevelShell.  The host facade cannot call
+         * that method on the translated Widget, so apply the same dimensions
+         * through IRIX Xt while the guest shell is still unrealized.  Without
+         * this, shells whose children have not negotiated geometry map at
+         * the Xt minimum (100x1 in the Netscape startup path). */
+        WidgetClass widget_class = widget->core.widget_class;
+        if (widget_class && widget_class->core_class.class_name &&
+            !strcmp(widget_class->core_class.class_name, "XfeFrameShell")) {
+            uint32_t width = 0, height = 0;
+            Arg defaults[2];
+            Cardinal count = 0;
+            if (host_xt_get_scalar(context, handle, "width", &width) == 0 &&
+                host_xt_get_scalar(context, handle, "height", &height) == 0) {
+                if (width <= 2u) {
+                    defaults[count].name = "width";
+                    defaults[count++].value = 600u;
+                }
+                if (height <= 2u) {
+                    defaults[count].name = "height";
+                    defaults[count++].value = 480u;
+                }
+                if (count) {
+                    XtSetValues(widget, defaults, count);
+                    if (getenv("IRIX_HOST_ABI_TRACE_WIDGETS"))
+                        fprintf(stderr,
+                            "libirixhostabi: applied XfeFrameShell realize defaults guest=%08x old=%ux%u new=%ux%u\n",
+                            handle->guest_address, (unsigned)width,
+                            (unsigned)height,
+                            (unsigned)widget->core.width,
+                            (unsigned)widget->core.height);
+                }
+            }
+        }
         arg = handle->guest_address;
         if (!irix_host_abi_context_call(context, "XtRealizeWidget", &arg, 1u,
                                         NULL)) {
@@ -6827,7 +6873,7 @@ int XmClipboardStartCopy(Display *display, Window window, XmString label,
 {
     IrixHostAbiContext *context; IrixHostOpaqueHandle *app, *wh;
     IrixGuestAddr mark, guest_label = 0, guest_item = 0;
-    uint32_t args[6], result = XmClipboardFail, id = 0;
+    uint32_t args[7], result = XmClipboardFail, id = 0;
     (void)callback; /* Native callback trampolines are implemented separately. */
     if (itemid) *itemid = 0;
     if (!itemid) return XmClipboardFail;
@@ -6936,6 +6982,149 @@ int XmClipboardRetrieve(Display *display, Window window, char *format,
     if (app) context_arena_rewind(context,mark);
     pthread_mutex_unlock(&g_host_handle_mutex);
     return (int)result;
+}
+
+int XmImMbLookupString(Widget widget, XKeyPressedEvent *event, char *buffer,
+                       int capacity, KeySym *keysym, int *status)
+{
+    IrixHostAbiContext *context; IrixHostOpaqueHandle *handle;
+    IrixGuestAddr mark, guest_event=0, guest_buffer=0, guest_keysym=0,
+                  guest_status=0;
+    uint32_t args[6], result=0, key=0, stat=0; int i;
+    if (keysym) *keysym = NoSymbol;
+    if (status) *status = XLookupNone;
+    if (!event || !buffer || capacity < 0 || capacity > 1024*1024 ||
+        !keysym || !status || !context_default(&context)) return 0;
+    pthread_mutex_lock(&g_host_handle_mutex);
+    handle=host_handle_find(widget,IRIX_HOST_HANDLE_WIDGET);
+    mark=context_arena_mark(context);
+    if (handle && !irix_host_abi_context_copy_bytes(context,event,
+            sizeof(*event),&guest_event) &&
+        !irix_x11_image_write_n32_event(&context->runtime,0,guest_event,
+                                         (const XEvent*)event) &&
+        !irix_host_abi_context_copy_bytes(context,buffer,(size_t)capacity,
+                                           &guest_buffer) &&
+        !irix_host_abi_context_copy_bytes(context,"\0\0\0\0",4,&guest_keysym) &&
+        !irix_host_abi_context_copy_bytes(context,"\0\0\0\0",4,&guest_status)) {
+        args[0]=handle->guest_address; args[1]=guest_event;
+        args[2]=guest_buffer; args[3]=(uint32_t)capacity;
+        args[4]=guest_keysym; args[5]=guest_status;
+        (void)irix_host_abi_context_call(context,"XmImMbLookupString",args,6,&result);
+        if (result > (uint32_t)capacity) result=(uint32_t)capacity;
+        for (i=0;i<(int)result;++i)
+            buffer[i]=(char)irix_guest_read8(&context->runtime,guest_buffer+(uint32_t)i);
+        (void)irix_host_abi_context_read32be(context,guest_keysym,&key);
+        (void)irix_host_abi_context_read32be(context,guest_status,&stat);
+        *keysym=(KeySym)key; *status=(int)stat;
+    }
+    context_arena_rewind(context,mark);
+    pthread_mutex_unlock(&g_host_handle_mutex);
+    return (int)result;
+}
+
+Widget XmVaCreateSimpleRadioBox(Widget parent, String name, int button_set,
+                                XtCallbackProc callback, ...)
+{
+    IrixHostAbiContext *context; IrixHostOpaqueHandle *parent_handle;
+    IrixGuestAddr mark, guest_name=0, guest_tag=0, guest_text=0,
+                  guest_accel=0, guest_args_addr=0;
+    uint32_t args[4 + 128*5]; size_t used=4, groups=0;
+    va_list ap; const char *tag; uint32_t result=0;
+    Widget wrapped=NULL;
+    (void)callback; /* callback trampolines are a separate ABI slice */
+    if (!name || !context_default(&context)) return NULL;
+    pthread_mutex_lock(&g_host_handle_mutex);
+    parent_handle=host_handle_find(parent,IRIX_HOST_HANDLE_WIDGET);
+    mark=context_arena_mark(context);
+    if (!parent_handle || irix_host_abi_context_copy_string(context,name,
+            &guest_name)) goto done;
+    args[0]=parent_handle->guest_address; args[1]=guest_name;
+    args[2]=(uint32_t)button_set; args[3]=0;
+    va_start(ap,callback);
+    while ((tag=va_arg(ap,const char*))!=NULL && groups<128) {
+        if (irix_host_abi_context_copy_string(context,tag,&guest_tag)) break;
+        args[used++]=guest_tag;
+        if (!strcmp(tag,XmVaRADIOBUTTON)) {
+            XmString label=va_arg(ap,XmString);
+            KeySym mnemonic=va_arg(ap,KeySym);
+            String accelerator=va_arg(ap,String);
+            XmString accelerator_text=va_arg(ap,XmString);
+            guest_text=0; guest_accel=0;
+            if (label && host_motif_xmstring_guest(label,context,&guest_text)) break;
+            if (accelerator && irix_host_abi_context_copy_string(context,
+                    accelerator,&guest_accel)) break;
+            guest_args_addr=0;
+            if (accelerator_text && host_motif_xmstring_guest(accelerator_text,
+                    context,&guest_args_addr)) break;
+            args[used++]=guest_text; args[used++]=(uint32_t)mnemonic;
+            args[used++]=guest_accel; args[used++]=guest_args_addr;
+        } else {
+            XtArgVal value=va_arg(ap,XtArgVal);
+            args[used++]=(uint32_t)value;
+        }
+        ++groups;
+    }
+    va_end(ap);
+    if (tag==NULL && used<sizeof(args)/sizeof(args[0]) &&
+        !irix_host_abi_context_copy_bytes(context,"\0\0\0\0",4,
+                                           &guest_args_addr)) {
+        args[used++]=0;
+        if (!irix_host_abi_context_call(context,"XmVaCreateSimpleRadioBox",
+                                         args,used,&result) && result)
+            wrapped=host_motif_return_widget(parent_handle,result,
+                                             "xmRowColumnWidgetClass");
+    }
+done:
+    context_arena_rewind(context,mark);
+    pthread_mutex_unlock(&g_host_handle_mutex);
+    return wrapped;
+}
+
+Widget XmDragStart(Widget widget, XEvent *event, ArgList args,
+                   Cardinal arg_count)
+{
+    IrixHostAbiContext *context; IrixHostOpaqueHandle *source;
+    IrixGuestAddr mark, guest_event=0;
+    uint32_t call_args[4], guest_drag=0;
+    Widget result=NULL;
+    (void)args; (void)arg_count; /* pointer-valued drag resources need callback marshalling */
+    if (!event || !context_default(&context)) return NULL;
+    pthread_mutex_lock(&g_host_handle_mutex);
+    source=host_handle_find(widget,IRIX_HOST_HANDLE_WIDGET);
+    mark=context_arena_mark(context);
+    if (source && !irix_host_abi_context_copy_bytes(context,event,sizeof(*event),
+            &guest_event) &&
+        !irix_x11_image_write_n32_event(&context->runtime,0,guest_event,event)) {
+        call_args[0]=source->guest_address; call_args[1]=guest_event;
+        call_args[2]=0; call_args[3]=0;
+        if (!irix_host_abi_context_call(context,"XmDragStart",call_args,4,
+                                         &guest_drag) && guest_drag)
+            result=host_motif_return_widget(source,guest_drag,
+                                             "xmDragContextClass");
+    }
+    context_arena_rewind(context,mark);
+    pthread_mutex_unlock(&g_host_handle_mutex);
+    return result;
+}
+
+Widget XmDropTransferStart(Widget reference, ArgList args,
+                           Cardinal arg_count)
+{
+    IrixHostAbiContext *context; IrixHostOpaqueHandle *source;
+    uint32_t call_args[3], guest_transfer=0; Widget result=NULL;
+    (void)args; (void)arg_count; /* native callback/resource arrays are not guest addresses */
+    if (!context_default(&context)) return NULL;
+    pthread_mutex_lock(&g_host_handle_mutex);
+    source=host_handle_find(reference,IRIX_HOST_HANDLE_WIDGET);
+    if (source) {
+        call_args[0]=source->guest_address; call_args[1]=0; call_args[2]=0;
+        if (!irix_host_abi_context_call(context,"XmDropTransferStart",call_args,
+                                         3,&guest_transfer) && guest_transfer)
+            result=host_motif_return_widget(source,guest_transfer,
+                                           "xmDropTransferObjectClass");
+    }
+    pthread_mutex_unlock(&g_host_handle_mutex);
+    return result;
 }
 
 void XmMenuPosition(Widget menu, XButtonPressedEvent *event)

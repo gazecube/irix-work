@@ -21,6 +21,8 @@ extern int irix_x11_primary_release_xt_gc(IrixGuestRuntime *, IrixGuestAddr)
 #include <string.h>
 #include <signal.h>
 #include <sched.h>
+#include <linux/sched.h>
+#include <asm/unistd.h>
 #ifndef SIG_BLOCK
 #define SIG_BLOCK 0
 #define SIG_UNBLOCK 1
@@ -59,10 +61,10 @@ extern IrixGuestAddr irix_libc_guest_malloc(uint32_t size);
 #define IRIX_SIGACTION_N32_SIZE 32u
 #define IRIX_SIGALRM 14u
 
-typedef struct IrixKernelSigAction {
-    uint32_t flags;
 int irix_signal_install(int irix_sig, uint32_t handler);
 
+typedef struct IrixKernelSigAction {
+    uint32_t flags;
     uint32_t handler;
     uint32_t mask[4];
     uint32_t sigtramp;
@@ -146,6 +148,8 @@ void irix_guest_register_gp_range(IrixGuestAddr base, uint32_t size,
     r->base = base;
     r->size = size;
     r->gp = gp;
+    if (getenv("IRIX_TRACE_GP_RANGES"))
+        fprintf(stderr, "IRIX gp range: %08x-%08x gp=%08x\n", base, base + size, gp);
 }
 
 IrixGuestAddr irix_guest_gp_for_address(IrixGuestAddr address)
@@ -1491,6 +1495,9 @@ void irix_guest_fpr_set_d(IrixGuestCpu *cpu, unsigned reg, double value)
     cpu->fpr[reg & 31u] = v.u;
 }
 
+static int irix_gui_compiled_enabled(void);
+#define IRIX_GUEST_FUNCTION_VERIFIED_ENTRY 0x8u
+
 static int irix_guest_register_function_range_flags(
     IrixGuestRuntime *rt, IrixGuestAddr address, uint32_t size,
     IrixGuestFunction function, const char *name, uint32_t flags)
@@ -1529,6 +1536,7 @@ static int irix_guest_register_function_range_flags(
      * afford.  Tiny ones stay interior fragments.
      */
     if ((flags & IRIX_GUEST_FUNCTION_RECOMPILED) && !name && size &&
+        !((flags & IRIX_GUEST_FUNCTION_VERIFIED_ENTRY) && irix_gui_compiled_enabled()) &&
         !(size >= 0x80u && address >= 0x0f000000u && address < 0x0f200000u))
         flags |= IRIX_GUEST_FUNCTION_INTERIOR;
 
@@ -1578,6 +1586,18 @@ int irix_guest_register_recompiled_function_range(
 {
     return irix_guest_register_function_range_flags(
         rt, address, size, function, name, IRIX_GUEST_FUNCTION_RECOMPILED);
+}
+
+/* Used by generated registries only when recovery proves both a stack-frame
+ * entry and a complete return epilogue. Keep unnamed coverage fragments on
+ * the conservative interpreter path. No invented symbol name is exported. */
+int irix_guest_register_recompiled_entry_range(
+    IrixGuestRuntime *rt, IrixGuestAddr address, uint32_t size,
+    IrixGuestFunction function, const char *name)
+{
+    return irix_guest_register_function_range_flags(
+        rt, address, size, function, name,
+        IRIX_GUEST_FUNCTION_RECOMPILED | IRIX_GUEST_FUNCTION_VERIFIED_ENTRY);
 }
 
 int irix_guest_register_recompiled_function(
@@ -1851,6 +1871,25 @@ static const char *irix_host_path(IrixGuestRuntime *rt, const char *guest,
         if (irix_spty_path_index(guest, &index)) {
             n = snprintf(buf, bufsz, "/dev/tty%c%u",
                          "qrstuvwxyz"[index / 100u], index % 100u);
+            if (n <= 0 || (size_t)n >= bufsz) {
+                errno = ENAMETOOLONG;
+                return 0;
+            }
+            return buf;
+        }
+    }
+
+    /*
+     * /etc/config holds the chkconfig flags; the host's directory is the
+     * single source of truth (the native chkconfig writes there).
+     * IRIX_HOST_ETC_CONFIG=0 keeps the tree's copy.
+     */
+    if (strncmp(guest, "/etc/config", 11u) == 0 &&
+        (guest[11] == '\0' || guest[11] == '/')) {
+        const char *off = getenv("IRIX_HOST_ETC_CONFIG");
+        if ((!off || strcmp(off, "0") != 0) &&
+            stat("/etc/config", &st) == 0 && S_ISDIR(st.st_mode)) {
+            n = snprintf(buf, bufsz, "%s", guest);
             if (n <= 0 || (size_t)n >= bufsz) {
                 errno = ENAMETOOLONG;
                 return 0;
@@ -2340,6 +2379,18 @@ int irix_guest_execve(IrixGuestRuntime *rt, const char *guest_path,
                     snprintf(login_name, sizeof(login_name), "-%s", base);
                     sh = user_sh;
                     child_argv[0] = login_name;
+                    /* A terminal's login shell must not inherit SIGINT/QUIT
+                     * ignored by the desktop's background launcher. Ksh88
+                     * preserves inherited ignores, including in its jobs.
+                     * Scope this to the controlling-terminal session leader. */
+                    if (isatty(STDIN_FILENO) && getsid(0) == getpid()) {
+                        struct sigaction action;
+                        memset(&action, 0, sizeof(action));
+                        action.sa_handler = SIG_DFL;
+                        sigemptyset(&action.sa_mask);
+                        sigaction(SIGINT, &action, NULL);
+                        sigaction(SIGQUIT, &action, NULL);
+                    }
                 }
             }
         }
@@ -2599,11 +2650,21 @@ void irix_guest_syscall(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
             fputc('\n', stderr);
         }
     }
-    if (trace_syscalls)
-        fprintf(stderr, "SYSCALL %u a0-a3=%08x,%08x,%08x,%08x ra=%08x\n",
+    if (trace_syscalls) {
+        /* path argument of the calls that take one (xstat has a version first) */
+        IrixGuestAddr pa = 0;
+        const char *ps;
+
+        if (number == 1005u || number == 1010u || number == 1033u)
+            pa = (IrixGuestAddr)(uint32_t)cpu->gpr[4];
+        else if (number == 1158u || number == 1159u)
+            pa = (IrixGuestAddr)(uint32_t)cpu->gpr[5];
+        ps = pa && irix_guest_ptr(rt, pa, 1u) ? irix_guest_cstr(rt, pa, 256u) : 0;
+        fprintf(stderr, "SYSCALL %u a0-a3=%08x,%08x,%08x,%08x ra=%08x%s%s\n",
                 number, (unsigned)cpu->gpr[4], (unsigned)cpu->gpr[5],
                 (unsigned)cpu->gpr[6], (unsigned)cpu->gpr[7],
-                (unsigned)cpu->gpr[31]);
+                (unsigned)cpu->gpr[31], ps ? " path=" : "", ps ? ps : "");
+    }
 
     errno = 0;
     switch (number) {
@@ -3360,36 +3421,6 @@ void irix_guest_syscall(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
          * its own interpreter state.  Segments created later (brk growth,
          * mmap) stay private to their creator.
          */
-        if (flags & 0x02u) {
-            /*
-             * PR_SFDS: the child shares the parent's descriptor table, which
-             * separate host processes cannot do.  Run the entry point to
-             * completion on the caller's thread (what the short helpers that
-             * use this do, e.g. gr_osview's setuid-dropping file opener) and
-             * hand back an already-finished child for wait().
-             */
-            IrixGuestCpu inl = *cpu;
-            pid_t fake = fork();
-            if (fake == 0)
-                _exit(0);
-            if (fake < 0) {
-                syscall_result(cpu, -1);
-                return;
-            }
-            inl.gpr[29] = (uint64_t)(((uint32_t)cpu->gpr[29] - 0x2000u) & ~0xfu);
-            inl.gpr[4] = arg;
-            inl.gpr[5] = 0x400000u;
-            inl.gpr[7] = 0u;
-            (void)irix_guest_call(rt, &inl, entry);
-            if (rt->trapped && rt->trap_code == 0xeeee23ffu) {
-                rt->trapped = 0;
-                rt->trap_code = 0;
-            }
-            cpu->gpr[2] = (uint64_t)(int64_t)fake;
-            cpu->gpr[3] = 0u;
-            cpu->gpr[7] = 0u;
-            return;
-        }
         if (flags & PR_SADDR_FLAG) {
             for (i = 0; i < rt->memory.count; ++i) {
                 IrixGuestSegment *seg = &rt->memory.segments[i];
@@ -3425,7 +3456,12 @@ void irix_guest_syscall(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
             return;
         }
         fflush(NULL);
-        pid = fork();
+        /* PR_SFDS needs a shared descriptor table, not synchronous execution
+         * of the entry point: persistent workers (soundscheme) never return.
+         * Without CLONE_VM the host stack and interpreter state stay private. */
+        pid = (flags & 0x02u)
+            ? (pid_t)syscall(__NR_clone, CLONE_FILES | SIGCHLD, 0, 0, 0, 0)
+            : fork();
         if (pid < 0) {
             syscall_result(cpu, -1);
             return;
@@ -4361,6 +4397,16 @@ exec_syscall_failed:
             }
             next.sigtramp = sigtramp;
             g_kernel_sigactions[sig] = next;
+            /*
+             * signal()/sigset() in the translated libc end here.  Only recording the setting meant a
+             * guest handler never ran: xwsh never saw its shell exit (SIGCLD) and kept polling the dead
+             * pty at 100% CPU.  SIGALRM has its own mechanism above; the dispositions that mean
+             * something (default, ignore, a real handler address) get a host handler.
+             */
+            if ((unsigned)sig != IRIX_SIGALRM &&
+                sig != 4 && sig != 5 && sig != 8 && sig != 10 && sig != 11 &&   /* synchronous faults stay with the host */
+                (next.handler == 0u || next.handler == 1u || next.handler >= 0x1000u))
+                (void)irix_signal_install(sig, next.handler);
         }
         syscall_result(cpu, 0);
         return;
@@ -4387,16 +4433,6 @@ exec_syscall_failed:
     case SYS_getdomainname: { /* getdomainname(char *name, size_t len) */
         IrixGuestAddr name_addr = (IrixGuestAddr)(uint32_t)cpu->gpr[4];
         size_t len = (size_t)(uint32_t)cpu->gpr[5];
-            /*
-             * signal()/sigset() in the translated libc end here.  Only recording the setting meant a
-             * guest handler never ran: xwsh never saw its shell exit (SIGCLD) and kept polling the dead
-             * pty at 100% CPU.  SIGALRM has its own mechanism above; the dispositions that mean
-             * something (default, ignore, a real handler address) get a host handler.
-             */
-            if ((unsigned)sig != IRIX_SIGALRM &&
-                sig != 4 && sig != 5 && sig != 8 && sig != 10 && sig != 11 &&   /* synchronous faults stay with the host */
-                (next.handler == 0u || next.handler == 1u || next.handler >= 0x1000u))
-                (void)irix_signal_install(sig, next.handler);
         char *name;
 
         if (!len) {
@@ -4658,6 +4694,9 @@ exec_syscall_failed:
             syscall_result(cpu, -1);
         }
         return;
+    case SYS_gethostid: /* gethostid(): the 32-bit host id (irix/kern/bsd/socket/bsdinit.c) */
+        syscall_result(cpu, (int64_t)(uint32_t)gethostid());
+        return;
     case SYS_sysmp: /* sysmp(cmd, ...) */
         irix_compat_sysmp(rt, cpu);
         return;
@@ -4904,6 +4943,54 @@ exec_syscall_failed:
         if (result == 0 && write_irix_xstat(rt, version, out, &st, fd, NULL) != 0)
             result = -1;
         syscall_result(cpu, result);
+        return;
+    }
+    /* nice, getrlimit and setrlimit are kernel features of the irix-on-gentoo kernel
+       (patch 0015, syscalls 1006..1008): IRIX resource numbers, RLIM_INFINITY and the
+       checks of irix/kern/os come from there.  N32/N64 struct: two 64-bit values. */
+    case SYS_nice: { /* nice(incr): returns the new nice value, which may be -1 */
+        long r;
+
+        errno = 0;
+        r = syscall(1006, (int)(int32_t)cpu->gpr[4]);
+        if (r == -1 && errno != 0) {
+            syscall_result(cpu, -1);
+            return;
+        }
+        cpu->gpr[2] = (uint64_t)(int64_t)r;
+        cpu->gpr[7] = 0;
+        return;
+    }
+    case SYS_getrlimit: { /* getrlimit(which, struct rlimit *) */
+        IrixGuestAddr out = (IrixGuestAddr)(uint32_t)cpu->gpr[5];
+        uint64_t lim[2];
+
+        if (!irix_guest_ptr(rt, out, 16u)) {
+            errno = EFAULT;
+            syscall_result(cpu, -1);
+            return;
+        }
+        if (syscall(1007, (unsigned int)cpu->gpr[4], lim) != 0) {
+            syscall_result(cpu, -1);
+            return;
+        }
+        irix_guest_write64be(rt, out, lim[0]);
+        irix_guest_write64be(rt, out + 8u, lim[1]);
+        syscall_result(cpu, 0);
+        return;
+    }
+    case SYS_setrlimit: { /* setrlimit(which, const struct rlimit *) */
+        IrixGuestAddr in = (IrixGuestAddr)(uint32_t)cpu->gpr[5];
+        uint64_t lim[2];
+
+        if (!irix_guest_ptr(rt, in, 16u)) {
+            errno = EFAULT;
+            syscall_result(cpu, -1);
+            return;
+        }
+        lim[0] = irix_guest_read64be(rt, in);
+        lim[1] = irix_guest_read64be(rt, in + 8u);
+        syscall_result(cpu, (int64_t)syscall(1008, (unsigned int)cpu->gpr[4], lim));
         return;
     }
     default:
@@ -5970,6 +6057,19 @@ int irix_guest_repair_xm_vendor_ext_parent(IrixGuestRuntime *rt,
     return 1;
 }
 
+/* Diagnostic rollout of the original-address rebuilt GUI DSOs. Keep this
+ * opt-in until the desktop consumers pass; synthetic archive duplicates must
+ * still route to the original-address copy to share one set of globals. */
+static int irix_gui_compiled_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *value = getenv("IRIX_GUI_COMPILED");
+        enabled = value && !strcmp(value, "1");
+    }
+    return enabled;
+}
+
 static int irix_guest_call_entry_impl(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
                                       IrixGuestAddr address,
                                       IrixGuestFunctionEntry *entry)
@@ -5995,15 +6095,19 @@ static int irix_guest_call_entry_impl(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
      * for that static hybrid path: a generic original-image process owns an
      * SGI Xlib Display and must run the original Xt GC allocator instead.
      */
+    /* Generic guest-exec processes (IRIX_GUEST_EXEC_PATH set) run the original Xt GC
+     * allocator: the host Xlib shortcuts below only fit the static hybrid desktop path. */
     if (address == 0x0f61cd84u &&
         getenv("IRIX_EXEC_BACKEND") &&
-        strcmp(getenv("IRIX_EXEC_BACKEND"), "static") == 0) { /* XtGetGC */
+        strcmp(getenv("IRIX_EXEC_BACKEND"), "static") == 0 &&
+        !getenv("IRIX_GUEST_EXEC_PATH")) { /* XtGetGC */
         
         return irix_native_xt_gc_alloc(rt, cpu, 0);
     }
     if (address == 0x0f61cdccu &&
         getenv("IRIX_EXEC_BACKEND") &&
-        strcmp(getenv("IRIX_EXEC_BACKEND"), "static") == 0) { /* XtAllocateGC */
+        strcmp(getenv("IRIX_EXEC_BACKEND"), "static") == 0 &&
+        !getenv("IRIX_GUEST_EXEC_PATH")) { /* XtAllocateGC */
         
         return irix_native_xt_gc_alloc(rt, cpu, 1);
     }
@@ -6011,6 +6115,7 @@ static int irix_guest_call_entry_impl(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
     if (address == 0x0f61e158u &&
         getenv("IRIX_EXEC_BACKEND") &&
         strcmp(getenv("IRIX_EXEC_BACKEND"), "static") == 0 &&
+        !getenv("IRIX_GUEST_EXEC_PATH") &&
         irix_x11_primary_release_xt_gc &&
         irix_x11_primary_release_xt_gc(rt, (uint32_t)cpu->gpr[5])) {
         cpu->gpr[2] = 0u;
@@ -6656,7 +6761,10 @@ static int irix_guest_call_entry_impl(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
 
             (void)0;
 
-            rc = irix_mips_interp_call(rt, cpu, xe->address);
+            rc = irix_gui_compiled_enabled() &&
+                 (xe->flags & IRIX_GUEST_FUNCTION_RECOMPILED)
+                ? irix_guest_call(rt, cpu, xe->address)
+                : irix_mips_interp_call(rt, cpu, xe->address);
             if (!rt->trapped)
                 cpu->gpr[28] = saved_gp;
             return rc;
@@ -6728,7 +6836,8 @@ static int irix_guest_call_entry_impl(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
         }
     }
 
-    if (!(rt->runtime_flags & IRIX_GUEST_RUNTIME_HOST_ABI) &&
+    if (!irix_gui_compiled_enabled() &&
+        !(rt->runtime_flags & IRIX_GUEST_RUNTIME_HOST_ABI) &&
         entry && entry->name &&
         !(entry->flags & IRIX_GUEST_FUNCTION_NATIVE) &&
         (!strncmp(entry->name, "Xt", 2) ||
@@ -6886,6 +6995,8 @@ static int irix_guest_call_entry_impl(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
      * implementation.  Keep explicit native registrations authoritative.
      */
     if ((!entry || !(entry->flags & IRIX_GUEST_FUNCTION_NATIVE)) &&
+        !(irix_gui_compiled_enabled() && entry &&
+          (entry->flags & IRIX_GUEST_FUNCTION_RECOMPILED)) &&
         irix_mips_interp_should_force(address)) {
         
         if (getenv("IRIX_TRACE_INTERP")) fprintf(stderr, "IRIX interp site 5 (line 6849): 0x%08x\n", (unsigned)address);
@@ -6986,6 +7097,10 @@ static int irix_guest_call_entry_impl(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
 
             if (getenv("IRIX_TRACE_INTERP"))
                 fprintf(stderr, "IRIX interp fallback: 0x%08x\n", (unsigned)address);
+            if (getenv("IRIX_TRACE_RLD") && address == 0x0fb60150u)
+                fprintf(stderr, "IRIX rld resolve: t8(index)=%u t7(ra)=%08x ra=%08x gp=%08x\n",
+                        (unsigned)cpu->gpr[24], (unsigned)cpu->gpr[15],
+                        (unsigned)cpu->gpr[31], (unsigned)cpu->gpr[28]);
             interp_rc = irix_mips_interp_invoke(rt, cpu, address);
             if (interp_rc == 0) {
                 if (!rt->trapped)
@@ -7002,6 +7117,16 @@ static int irix_guest_call_entry_impl(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
                     (uint32_t)rt->current_pc, (uint32_t)cpu->gpr[31],
                     (uint32_t)cpu->gpr[28]);
 
+            {
+                size_t si;
+                for (si = 0; si < rt->memory.count; ++si) {
+                    const IrixGuestSegment *sg = &rt->memory.segments[si];
+                    if ((uint64_t)address + 4u > sg->guest_base &&
+                        (uint64_t)address < (uint64_t)sg->guest_base + sg->size)
+                        fprintf(stderr, "IRIX segment covering target: #%zu %08x+%x flags=%x\n",
+                                si, (unsigned)sg->guest_base, (unsigned)sg->size, (unsigned)sg->flags);
+                }
+            }
             /* No executable mapping / not a real guest function. Restore the
                caller before producing the INVALID GUEST CALL diagnostic. */
             cpu->gpr[28] = saved_gp;

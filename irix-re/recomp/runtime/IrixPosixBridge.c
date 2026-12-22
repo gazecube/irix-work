@@ -1,4 +1,5 @@
 #include "IrixPosixBridge.h"
+#include "IrixSyscallNumbers.h"
 
 #include <errno.h>
 #include <dirent.h>

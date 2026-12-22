@@ -421,9 +421,10 @@ static int load_blob(IrixGuestRuntime *rt, const char *path, IrixGuestAddr base)
 static int load_core_image(IrixGuestRuntime *rt)
 {
     char path[4096];
-    snprintf(path, sizeof(path), "%s/main.bin", IRIX_CORE_IMAGE_DIR);
+    const char *image_dir = irix_env_or("IRIX_CORE_IMAGE_DIR", IRIX_CORE_IMAGE_DIR);
+    snprintf(path, sizeof(path), "%s/main.bin", image_dir);
     if (load_blob(rt, path, 0x50000000u) != 0) return -1;
-    snprintf(path, sizeof(path), "%s/small.bin", IRIX_CORE_IMAGE_DIR);
+    snprintf(path, sizeof(path), "%s/small.bin", image_dir);
     if (load_blob(rt, path, 0x60000000u) != 0) return -1;
 
     /*
@@ -497,6 +498,10 @@ static int load_elf(IrixGuestRuntime *rt, const char *root, const char *rel,
             IrixGuestSegment *seg = &rt->memory.segments[i];
             irix_guest_register_gp_range(seg->guest_base, seg->size,
                                          info.gp_value);
+            if (getenv("IRIX_TRACE_GP_RANGES"))
+                fprintf(stderr, "IRIX image: %s %08x+%x gp=%08x\n", selected,
+                        (unsigned)seg->guest_base, (unsigned)seg->size,
+                        (unsigned)info.gp_value);
         }
     }
     (void)0;
@@ -1235,6 +1240,13 @@ int main(int argc, char **argv)
      */
 
     irix_register_app_bundle(&rt);
+#ifdef IRIX_APP_COMPAT_INIT
+    {
+        extern void IRIX_APP_COMPAT_INIT(IrixGuestRuntime *);
+        IRIX_APP_COMPAT_INIT(&rt);
+    }
+#endif
+
 
     /*
      * The SGI libX11 XKB display initializer is reached through an interior
@@ -1519,9 +1531,19 @@ int main(int argc, char **argv)
                 caller && caller->name ? caller->name : "?");
         report_trap_context(&rt, &cpu);
         irix_guest_runtime_destroy(&rt);
-        return 2;
+        /* The host process may have pulled in libraries with exit-time
+         * destructors (for example PulseAudio).  They must not run after the
+         * guest runtime has been torn down; follow the guest exit path above. */
+        fflush(NULL);
+        _exit(2);
     }
 
-    irix_guest_runtime_destroy(&rt);
-    return (int)(uint32_t)cpu.gpr[2];
+    {
+        int status = (int)(uint32_t)cpu.gpr[2];
+        irix_guest_runtime_destroy(&rt);
+        /* A translated guest returning from main is still a guest process
+         * exit.  Do not run host library destructors on the dismantled runtime. */
+        fflush(NULL);
+        _exit(status);
+    }
 }

@@ -20,6 +20,7 @@
 #include <GL/glext.h>
 #include <GL/glx.h>
 #include <X11/Xlib.h>
+#include <X11/extensions/shape.h>
 #include <X11/Xutil.h>
 
 #include <stdint.h>
@@ -35,6 +36,8 @@ static int gl_trace_on(void)
     if (on < 0) on = getenv(GL_TRACE_ENV) != NULL;
     return on;
 }
+
+static int gl_native_indexed_current;
 
 static uint32_t arg_n(IrixGuestRuntime *rt, IrixGuestCpu *cpu, unsigned n)
 {
@@ -75,11 +78,13 @@ static void gl_wrf(IrixGuestRuntime *rt, IrixGuestAddr a, float f)
 typedef struct { const char *name; void *fn; } GlProc;
 static GlProc gl_procs[512];
 static size_t gl_proc_count;
+static void gl_indexed_note_command(const char *name);
 
 static void *gl_proc(const char *name)
 {
     size_t i;
     void *fn;
+    gl_indexed_note_command(name);
     for (i = 0; i < gl_proc_count; ++i)
         if (gl_procs[i].name == name) return gl_procs[i].fn;
     fn = (void *)glXGetProcAddressARB((const GLubyte *)name);
@@ -242,6 +247,8 @@ static void gl_b_glGetIntegerv(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
     GLint v[16] = {0};
     unsigned i, n = get_count(I(0));
     glGetIntegerv(I(0), v);
+    if (gl_native_indexed_current && I(0) == GL_RGBA_MODE) v[0] = GL_FALSE;
+    if (gl_native_indexed_current && I(0) == GL_INDEX_BITS) v[0] = 8;
     for (i = 0; i < n; ++i) irix_guest_write32be(rt, I(1) + i * 4u, (uint32_t)v[i]);
     cpu->gpr[2] = 0;
 }
@@ -777,6 +784,192 @@ static IrixGuestAddr guest_visualinfo(IrixGuestRuntime *rt, IrixGuestCpu *cpu, X
     return out;
 }
 
+/* Mesa no longer exposes colour-index GLX visuals. Keep the guest's real
+ * indexed X window and render indices through an RGBA pbuffer. Presentation
+ * writes indices to that window; the server owns clipping and composition. */
+typedef struct {
+    GLXFBConfig config;
+    GLXPbuffer buffer;
+    Window window;
+    unsigned width, height;
+    int native;
+    int dirty;
+} GlIndexedTarget;
+static GlIndexedTarget gl_indexed[GLX_MAX_CONTEXTS];
+static GlIndexedTarget *gl_indexed_current;
+
+/* These wrappers look up the host entry point for each invocation, including
+ * cached lookups. Only framebuffer-writing commands require presentation.
+ * In particular a flush or context switch must not replay an unchanged GL
+ * image over pixels subsequently drawn with X on the same overlay window. */
+static void gl_indexed_note_command(const char *name)
+{
+    if (!gl_indexed_current) return;
+    if (!strcmp(name, "glClear") || !strcmp(name, "glEnd") ||
+        !strncmp(name, "glCallList", 10) ||
+        (!strncmp(name, "glDraw", 6) && strcmp(name, "glDrawBuffer")) ||
+        !strcmp(name, "glBitmap") || !strcmp(name, "glCopyPixels") ||
+        !strncmp(name, "glRect", 6) || !strncmp(name, "glEvalMesh", 10) ||
+        !strcmp(name, "glAccum"))
+        gl_indexed_current->dirty = 1;
+}
+
+static int gl_native_level(Display *d, int screen, VisualID visual)
+{
+    Atom a = XInternAtom(d, "SERVER_OVERLAY_VISUALS", True), type;
+    unsigned char *data = NULL;
+    unsigned long n = 0, after, i;
+    int format, level = 0;
+    XVisualInfo t, *v;
+    int count;
+    if (!a || XGetWindowProperty(d, RootWindow(d, screen), a, 0, 256,
+            False, a, &type, &format, &n, &after, &data) != Success)
+        return 0;
+    if (type == a && format == 32 && data) {
+        unsigned long *entry = (unsigned long *)data;
+        for (i = 0; i + 3 < n; i += 4)
+            if (entry[i] == visual && (int32_t)entry[i+3] > 0) {
+                memset(&t, 0, sizeof(t)); t.visualid = visual; t.screen = screen;
+                v = XGetVisualInfo(d, VisualIDMask | VisualScreenMask, &t, &count);
+                if (v && count && v->depth == 8 && v->class == PseudoColor)
+                    level = (int)entry[i+3];
+                if (v) XFree(v);
+                break;
+            }
+    }
+    if (data) XFree(data);
+    return level;
+}
+
+static VisualID gl_native_visual(Display *d, int screen, int level)
+{
+    XVisualInfo t, *v;
+    VisualID result = 0;
+    int n, i;
+    memset(&t, 0, sizeof(t)); t.screen = screen; t.depth = 8;
+    v = XGetVisualInfo(d, VisualScreenMask | VisualDepthMask, &t, &n);
+    for (i = 0; v && i < n && !result; i++)
+        if (gl_native_level(d, screen, v[i].visualid) == level)
+            result = v[i].visualid;
+    if (v) XFree(v);
+    return result;
+}
+
+static void gl_indexed_present(Display *d)
+{
+    GlIndexedTarget *target = gl_indexed_current;
+    unsigned char *rgba;
+    XImage *image;
+    XWindowAttributes wa;
+    GC gc;
+    GLint readbuf, pack, packrow, packskiprows, packskippixels;
+    unsigned x, y, width, height;
+    if (!target || !target->dirty || !target->window || !d ||
+        !XGetWindowAttributes(d, target->window, &wa)) return;
+    width = target->width; height = target->height;
+    {
+        Window root, parent, *children = NULL;
+        unsigned count;
+        if (XQueryTree(d, target->window, &root, &parent, &children, &count)) {
+            XWindowAttributes pa;
+            if (children) XFree(children);
+            /* Pixels beyond the parent's bottom/right edge can never be
+             * visible. IGLOO sizes its overlay to 2000x2000 over a 200x209
+             * drawable; avoid reading back the permanently clipped area. */
+            if (parent && XGetWindowAttributes(d, parent, &pa)) {
+                if (wa.x >= 0 && (unsigned)wa.x < (unsigned)pa.width && width > (unsigned)(pa.width - wa.x))
+                    width = pa.width - wa.x;
+                if (wa.y >= 0 && (unsigned)wa.y < (unsigned)pa.height && height > (unsigned)(pa.height - wa.y))
+                    height = pa.height - wa.y;
+            }
+        }
+    }
+    rgba = malloc((size_t)width * height * 4);
+    image = XCreateImage(d, wa.visual, 8, ZPixmap, 0, NULL,
+                        width, height, 32, 0);
+    if (!rgba || !image) {
+        free(rgba); if (image) XDestroyImage(image); return;
+    }
+    image->data = calloc((size_t)image->bytes_per_line, height);
+    if (!image->data) { free(rgba); XDestroyImage(image); return; }
+    glGetIntegerv(GL_READ_BUFFER, &readbuf);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &pack);
+    glGetIntegerv(GL_PACK_ROW_LENGTH, &packrow);
+    glGetIntegerv(GL_PACK_SKIP_ROWS, &packskiprows);
+    glGetIntegerv(GL_PACK_SKIP_PIXELS, &packskippixels);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1); glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 0); glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    glReadBuffer(GL_FRONT);
+    glReadPixels(0, target->height - height, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glReadBuffer(readbuf);
+    glPixelStorei(GL_PACK_ALIGNMENT, pack); glPixelStorei(GL_PACK_ROW_LENGTH, packrow);
+    glPixelStorei(GL_PACK_SKIP_ROWS, packskiprows); glPixelStorei(GL_PACK_SKIP_PIXELS, packskippixels);
+    for (y = 0; y < height; y++) {
+        unsigned char *src = rgba + (size_t)(height - y - 1) * width * 4;
+        unsigned char *dst = (unsigned char *)image->data + (size_t)y * image->bytes_per_line;
+        for (x = 0; x < width; x++) dst[x] = src[x*4];
+    }
+    gc = XCreateGC(d, target->window, 0, NULL);
+    XPutImage(d, target->window, gc, image, 0, 0, 0, 0, width, height);
+    XFreeGC(d, gc); XFlush(d);
+    target->dirty = 0;
+    if (gl_trace_on()) fprintf(stderr, "IRIX GL: indexed overlay present win=%lx %ux%u\n",
+                               target->window, target->width, target->height);
+    free(rgba); XDestroyImage(image);
+}
+
+static Bool gl_indexed_bind(Display *d, GLXContext context,
+                            GlIndexedTarget *target, Window window)
+{
+    XWindowAttributes wa;
+    Bool initialize = False;
+    if (!XGetWindowAttributes(d, window, &wa) || wa.depth != 8 ||
+        wa.width <= 0 || wa.height <= 0 || wa.width > 8192 || wa.height > 8192)
+        return False;
+    if (!target->buffer || target->width != (unsigned)wa.width ||
+        target->height != (unsigned)wa.height) {
+        int attributes[] = { GLX_PBUFFER_WIDTH, wa.width,
+                             GLX_PBUFFER_HEIGHT, wa.height, None };
+        if (target->buffer) {
+            glXMakeCurrent(d, None, NULL);
+            glXDestroyPbuffer(d, target->buffer);
+        }
+        target->buffer = glXCreatePbuffer(d, target->config, attributes);
+        target->width = wa.width; target->height = wa.height;
+        initialize = True;
+    }
+    if (!target->buffer || !glXMakeCurrent(d, target->buffer, context)) return False;
+    if (initialize) {
+        GLfloat clear[4];
+        GLboolean mask[4], scissor;
+        GLint drawbuffer, drawfbo, readfbo;
+        /* A new pbuffer has undefined contents. The emulated plane must start
+         * at transparent index zero, just like the server's real plane. */
+        glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+        glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+        scissor = glIsEnabled(GL_SCISSOR_TEST);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawfbo);
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readfbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glGetIntegerv(GL_DRAW_BUFFER, &drawbuffer);
+        glDrawBuffer(GL_FRONT);
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearColor(0, 0, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glClearColor(clear[0], clear[1], clear[2], clear[3]);
+        glColorMask(mask[0], mask[1], mask[2], mask[3]);
+        if (scissor) glEnable(GL_SCISSOR_TEST);
+        glDrawBuffer(drawbuffer);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawfbo);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, readfbo);
+    }
+    if (initialize || target->window != window) target->dirty = 1;
+    target->window = window;
+    glDisable(GL_DITHER);
+    return True;
+}
+
 static void gl_b_glXQueryExtension(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 {
     Display *d = glx_display(cpu);
@@ -824,7 +1017,21 @@ static void gl_b_glXChooseVisual(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
         for (k = 0; k < n; ++k) fprintf(stderr, " %d", attr[k]);
         fputc('\n', stderr);
     }
-    v = glXChooseVisual(d, (int)I(1), attr);
+    {
+        int k, level = 0;
+        for (k = 0; k < n && attr[k]; k++) {
+            int key = attr[k];
+            if (key == GLX_USE_GL || key == GLX_RGBA || key == GLX_DOUBLEBUFFER || key == GLX_STEREO) continue;
+            if (++k < n && key == GLX_LEVEL) level = attr[k];
+        }
+        if (level > 0) {
+            XVisualInfo t; int count;
+            memset(&t, 0, sizeof(t)); t.screen = I(1);
+            t.visualid = gl_native_visual(d, I(1), level);
+            if (t.visualid) v = XGetVisualInfo(d, VisualIDMask | VisualScreenMask, &t, &count);
+        }
+        if (!v) v = glXChooseVisual(d, (int)I(1), attr);
+    }
     if (v) {
         cpu->gpr[2] = guest_visualinfo(rt, cpu, v);
         XFree(v);
@@ -847,6 +1054,7 @@ static void gl_publish_overlay(Display *d, int screen, VisualID vid)
     static unsigned published;
     Atom a;
     long info[4];
+    if (vid && gl_native_level(d, screen, vid)) return;
     if (!vid || screen < 0 || screen > 31 || (published & (1u << screen))) return;
     /* Motif and Xt read this property and put popup menus in overlay
      * windows, which are never shown here; advertise it only on request. */
@@ -878,7 +1086,6 @@ static VisualID gl_overlay_visual(Display *d, int screen)
     return vid;
 }
 
-static VisualID gl_overlay_visual_find(Display *d, int screen)
 /* A server with real overlay planes (Xmfb) publishes SERVER_OVERLAY_VISUALS
  * itself: then the guest talks to the real overlay visuals and nothing is
  * emulated here. */
@@ -900,6 +1107,18 @@ static int gl_server_has_overlay(Display *d, int screen)
     return has;
 }
 
+/* The Xlib bridge must send palette writes to a native plane server.
+ * The RGBA fallback instead consumes them locally to avoid BadAccess. */
+int irix_gl_server_has_native_planes(Display *d)
+{
+    int screen;
+    if (!d) return 0;
+    for (screen = 0; screen < ScreenCount(d); ++screen)
+        if (gl_server_has_overlay(d, screen)) return 1;
+    return 0;
+}
+
+static VisualID gl_overlay_visual_find(Display *d, int screen)
 {
     static VisualID cache[8];
     static int done[8];
@@ -911,12 +1130,12 @@ static int gl_server_has_overlay(Display *d, int screen)
     if (done[screen]) return cache[screen];
     done[screen] = 1;
     if (e && !strcmp(e, "0")) return 0;
-    if (e && *e) {
     if (gl_server_has_overlay(d, screen)) {
         if (gl_trace_on()) fprintf(stderr, "IRIX GL: screen %d has native overlay planes\n", screen);
-        cache[screen] = 0;
-        return 0;
+        cache[screen] = gl_native_visual(d, screen, 1);
+        return cache[screen];
     }
+    if (e && *e) {
         cache[screen] = (VisualID)strtoul(e, 0, 16);
         return cache[screen];
     }
@@ -949,8 +1168,21 @@ static void gl_b_glXGetConfig(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
     XVisualInfo *v = d ? host_visualinfo(d, rt, I(1)) : 0;
     int val = 0, rc = 1; /* GLX_BAD_SCREEN-like failure */
     if (v) {
+        int level = gl_native_level(d, v->screen, v->visualid);
         rc = glXGetConfig(d, v, (int)I(2), &val);
-        if (rc == 0 && gl_overlay_visual(d, v->screen) == v->visualid) {
+        if (level) {
+            rc = 0; val = 0;
+            switch ((int)I(2)) {
+            case GLX_USE_GL: val = 1; break;
+            case GLX_LEVEL: val = level; break;
+            case GLX_BUFFER_SIZE: val = 8; break;
+            case 0x23: val = 0x8009; break;
+            case 0x24: val = 0; break;
+            case GLX_VISUAL_CAVEAT_EXT: val = GLX_NONE_EXT; break;
+            default: break;
+            }
+        }
+        if (!level && rc == 0 && gl_overlay_visual(d, v->screen) == v->visualid) {
             switch ((int)I(2)) {
             case GLX_LEVEL: val = 1; break;
             case GLX_BUFFER_SIZE: val = 8; break; /* colour-index overlay planes */
@@ -975,7 +1207,28 @@ static void gl_b_glXCreateContext(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
     XVisualInfo *v = d ? host_visualinfo(d, rt, I(1)) : 0;
     GLXContext c = 0;
     if (v) {
-        c = glXCreateContext(d, v, glx_ctx_from(I(2)), I(3) ? True : False);
+        if (gl_native_level(d, v->screen, v->visualid)) {
+            int attributes[] = { GLX_DRAWABLE_TYPE, GLX_PBUFFER_BIT,
+                GLX_RENDER_TYPE, GLX_RGBA_BIT, GLX_RED_SIZE, 8,
+                GLX_GREEN_SIZE, 8, GLX_BLUE_SIZE, 8, GLX_ALPHA_SIZE, 0,
+                GLX_BUFFER_SIZE, 24,
+                GLX_DOUBLEBUFFER, False, None };
+            int nconfig = 0;
+            GLXFBConfig *configs = glXChooseFBConfig(d, v->screen, attributes, &nconfig);
+            if (configs && nconfig) {
+                c = glXCreateNewContext(d, configs[0], GLX_RGBA_TYPE,
+                                       glx_ctx_from(I(2)), True);
+                if (c) {
+                    uint32_t h = glx_ctx_handle(c);
+                    if (h) {
+                        GlIndexedTarget *target = &gl_indexed[h - 0x0a000001u];
+                        target->native = 1; target->config = configs[0];
+                    }
+                }
+            }
+            if (configs) XFree(configs);
+        }
+        else c = glXCreateContext(d, v, glx_ctx_from(I(2)), I(3) ? True : False);
         XFree(v);
     }
     cpu->gpr[2] = glx_ctx_handle(c);
@@ -987,6 +1240,13 @@ static void gl_b_glXDestroyContext(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
     GLXContext c = glx_ctx_from(I(1));
     (void)rt;
     if (d && c) {
+        GlIndexedTarget *target = &gl_indexed[I(1) - 0x0a000001u];
+        if (target == gl_indexed_current) {
+            gl_indexed_present(d); glXMakeCurrent(d, None, NULL);
+            gl_indexed_current = NULL; gl_native_indexed_current = 0;
+        }
+        if (target->buffer) glXDestroyPbuffer(d, target->buffer);
+        memset(target, 0, sizeof(*target));
         glXDestroyContext(d, c);
         glx_ctx[I(1) - 0x0a000001u] = 0;
         if (glx_cur_handle == I(1)) glx_cur_handle = 0;
@@ -1002,7 +1262,15 @@ static void gl_b_glXMakeCurrent(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 {
     Display *d = glx_display(cpu);
     GLXContext c = glx_ctx_from(I(2));
-    Bool ok = d ? glXMakeCurrent(d, (GLXDrawable)I(1), c) : False;
+    GlIndexedTarget *target = c ? &gl_indexed[I(2) - 0x0a000001u] : NULL;
+    Bool ok;
+    if (gl_indexed_current) gl_indexed_present(glXGetCurrentDisplay());
+    ok = d ? (target && target->native ? gl_indexed_bind(d, c, target, I(1)) :
+              glXMakeCurrent(d, (GLXDrawable)I(1), c)) : False;
+    if (ok) {
+        gl_indexed_current = target && target->native ? target : NULL;
+        gl_native_indexed_current = gl_indexed_current != NULL;
+    }
     if (gl_trace_on())
         fprintf(stderr, "IRIX GL: glXMakeCurrent drawable=%08x ctx=%08x ra=%08x -> %d\n",
                 (unsigned)I(1), (unsigned)I(2), (unsigned)cpu->gpr[31], (int)ok);
@@ -1042,14 +1310,15 @@ static void gl_b_glXGetCurrentDisplay(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 static void gl_b_glXGetCurrentDrawable(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 {
     (void)rt;
-    cpu->gpr[2] = (uint32_t)glXGetCurrentDrawable();
+    cpu->gpr[2] = gl_indexed_current ? (uint32_t)gl_indexed_current->window : (uint32_t)glXGetCurrentDrawable();
 }
 
 static void gl_b_glXSwapBuffers(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 {
     Display *d = glx_display(cpu);
     (void)rt;
-    if (d) glXSwapBuffers(d, (GLXDrawable)I(1));
+    if (d && gl_indexed_current) gl_indexed_present(d);
+    else if (d) glXSwapBuffers(d, (GLXDrawable)I(1));
     cpu->gpr[2] = 0;
 }
 
@@ -1195,6 +1464,8 @@ static void gl_index_color(IrixGuestRuntime *rt, IrixGuestCpu *cpu, float idx,
     (void)rt;
     if (gl_cur_overlay) {
         const float *c = gl_palette_entry(idx);
+        float encoded[4] = { idx / 255.0f, 0, 0, 1 };
+        if (gl_native_indexed_current) c = encoded;
         typedef void (*f4_t)(GLfloat, GLfloat, GLfloat, GLfloat);
         f4_t f = (f4_t)gl_proc(rgba);
         if (f) f(c[0], c[1], c[2], c[3]);
@@ -1260,9 +1531,74 @@ static void gl_t_glOrtho(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
     gl_b_glOrtho(rt, cpu);
 }
 
+/*
+ * Shape mode (IRIX_GL_OVERLAY_SHAPE=1): the emulated overlay is an ARGB host
+ * window shown without a compositor.  After each flush its alpha channel is
+ * read back and the window is shaped to the opaque pixels, so transparent
+ * (index 0) pixels show the normal planes below.
+ */
+static void gl_overlay_update_shape(void)
+{
+    static unsigned long last_win, last_hash;
+    Display *d = glXGetCurrentDisplay();
+    Window w = (Window)glXGetCurrentDrawable();
+    Window root;
+    int x, y;
+    unsigned int W, H, bw, depth, row, i, j;
+    unsigned char *px, *bits;
+    unsigned long hash = 1469598103934665603ul;
+    GLint rb = 0;
+    if (!d || !w || !XGetGeometry(d, w, &root, &x, &y, &W, &H, &bw, &depth) || !W || !H)
+        return;
+    px = (unsigned char *)malloc((size_t)W * H * 4u);
+    row = (W + 7u) / 8u;
+    bits = (unsigned char *)calloc(row, H);
+    if (!px || !bits) { free(px); free(bits); return; }
+    glGetIntegerv(GL_READ_BUFFER, &rb);
+    glReadBuffer(GL_FRONT);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, (GLsizei)W, (GLsizei)H, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    glReadBuffer((GLenum)rb);
+    for (j = 0; j < H; ++j) {
+        /* GL rows run bottom-up, X rows top-down */
+        const unsigned char *src = px + (size_t)(H - 1u - j) * W * 4u;
+        unsigned char *dst = bits + (size_t)j * row;
+        for (i = 0; i < W; ++i)
+            if (src[i * 4u + 3u]) dst[i >> 3] |= (unsigned char)(1u << (i & 7u));
+    }
+    for (i = 0; i < row * H; ++i) hash = (hash ^ bits[i]) * 1099511628211ul;
+    if (gl_trace_on()) {
+        unsigned long on = 0;
+        for (i = 0; i < W * H; ++i) on += px[i * 4u + 3u] != 0;
+        fprintf(stderr, "IRIX GL: overlay shape win=%lx %ux%u opaque=%lu\n",
+                (unsigned long)w, W, H, on);
+    }
+    if (w != last_win || hash != last_hash) {
+        Pixmap pm = XCreateBitmapFromData(d, w, (const char *)bits, W, H);
+        if (pm) {
+            XShapeCombineMask(d, w, ShapeBounding, 0, 0, pm, ShapeSet);
+            XFreePixmap(d, pm);
+            XFlush(d);
+        }
+        last_win = w;
+        last_hash = hash;
+    }
+    free(px);
+    free(bits);
+}
+
+static void gl_t_glFinish(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
+{
+    glFinish();
+    if (gl_indexed_current) gl_indexed_present(glXGetCurrentDisplay());
+    cpu->gpr[2] = 0;
+    (void)rt;
+}
+
 static void gl_t_glFlush(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 {
     gl_b_glFlush(rt, cpu);
+    if (gl_indexed_current) gl_indexed_present(glXGetCurrentDisplay());
     {
         /* IRIS GL draws single-buffered windows straight to the front buffer;
          * the host only presents that on a finish. */
@@ -1270,6 +1606,7 @@ static void gl_t_glFlush(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
         if (glXGetCurrentContext()) {
             glGetIntegerv(GL_DRAW_BUFFER, &db);
             if (db == GL_FRONT || db == GL_FRONT_LEFT) glFinish();
+            if (gl_cur_overlay && !gl_indexed_current && getenv("IRIX_GL_OVERLAY_SHAPE")) gl_overlay_update_shape();
         }
     }
     if (gl_draw_trace()) {
@@ -1310,6 +1647,7 @@ static const GlNamed gl_named[] = {
     { "glClearColor", gl_t_glClearColor },
     { "glShadeModel", gl_t_glShadeModel },
     { "glFlush", gl_t_glFlush },
+    { "glFinish", gl_t_glFinish },
     { "glVertex3fv", gl_t_glVertex3fv }, { "glColor3fv", gl_t_glColor3fv },
     { "glRotatef", gl_t_glRotatef }, { "glOrtho", gl_t_glOrtho },
     { "glClearIndex", gl_ov_glClearIndex }, { "glIndexf", gl_ov_glIndexf },

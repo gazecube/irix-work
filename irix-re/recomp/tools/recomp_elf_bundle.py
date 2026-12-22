@@ -795,6 +795,14 @@ def main():
             text=text.replace('        cpu->pc = pc;\n',
                               '        cpu->pc = pc;\n        rt->current_pc = pc;\n')
         row=dict(name=n,address=addr,size=size,c_name='irix_recomp_'+ident(prefix+'_')+ident(n),source_kind=source_kind)
+        # A full stack prologue plus a terminal return distinguishes a callable
+        # recovered function from a coverage fragment or an internal label.
+        # Preserve this evidence in the registry without inventing ELF names.
+        words = elf.words(addr, size) if size >= 12 else []
+        row['verified_entry'] = (source_kind not in ('symbol', 'zero_size') and
+                                 plausible_mips_entry(elf, addr) and
+                                 len(words) >= 3 and words[-2] == 0x03e00008)
+
         body=function_body(text)
         functions.append(row)
         emitted.append({'address':addr,'bytes':len(body.encode('utf-8')),'row':row,'body':body})
@@ -827,6 +835,7 @@ def main():
     write_if_changed(out/'bundle.json',json.dumps(meta,indent=2)+'\n')
     registry=io.StringIO()
     registry.write('#include "IrixGuest.h"\n')
+    registry.write('extern int irix_guest_register_recompiled_entry_range(IrixGuestRuntime*, IrixGuestAddr, uint32_t, IrixGuestFunction, const char*);\n')
     for r in functions: registry.write(f'extern void {r["c_name"]}(IrixGuestRuntime*, IrixGuestCpu*);\n')
     registry.write(f'void register_{ident(prefix)}(IrixGuestRuntime *rt){{\n')
     registry.write('  (void)rt;\n')
@@ -840,7 +849,9 @@ def main():
             runtime_name='"'+r["name"].replace('\\','\\\\').replace('"','\\"')+'"'
         else:
             runtime_name='0'
-        registry.write(f'  irix_guest_register_recompiled_function_range(rt,0x{r["address"]:08x}u,0x{r["size"]:x}u,{r["c_name"]},{runtime_name});\n')
+        registrar = ('irix_guest_register_recompiled_entry_range' if r.get('verified_entry')
+                     else 'irix_guest_register_recompiled_function_range')
+        registry.write(f'  {registrar}(rt,0x{r["address"]:08x}u,0x{r["size"]:x}u,{r["c_name"]},{runtime_name});\n')
     registry.write('}\n')
     write_if_changed(out/'registry.c',registry.getvalue())
     print(f'{path}: functions={len(functions)} batches={len(batches)} zero_size_recovered={zero_count} debug_frame_recovered={frame_count} pdr_recovered={pdr_count} data_ptr_recovered={ptr_count} code_link_recovered={link_count} boundary_entry_recovered={boundary_count} recovered_dropped={dropped_count} imports={len(imports)}')

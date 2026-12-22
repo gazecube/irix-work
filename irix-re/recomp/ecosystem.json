@@ -304,6 +304,617 @@
           "path": "usr/lib32/internal/libimdFtrIcon.so"
         }
       ]
+    },
+    {
+      "name": "bgicons",
+      "prefix": "x_bgicons",
+      "kind": "runtime",
+      "path": "usr/sbin/bgicons"
+    },
+    {
+      "name": "FLtoPopDB",
+      "prefix": "x_fltopopdb",
+      "kind": "runtime",
+      "path": "usr/sbin/FLtoPopDB"
+    },
+    {
+      "name": "genDeviceIcons",
+      "prefix": "x_gendeviceicons",
+      "kind": "runtime",
+      "path": "usr/sbin/genDeviceIcons"
+    },
+    {
+      "name": "fftr",
+      "prefix": "x_fftr",
+      "kind": "runtime",
+      "path": "usr/sbin/fftr"
+    },
+    {
+      "name": "ftr2mime",
+      "prefix": "x_ftr2mime",
+      "kind": "runtime",
+      "path": "usr/sbin/ftr2mime"
+    },
+    {
+      "name": "filetype",
+      "prefix": "x_filetype",
+      "kind": "runtime",
+      "path": "usr/sbin/filetype"
+    },
+    {
+      "name": "isSuper",
+      "prefix": "x_issuper",
+      "kind": "runtime",
+      "path": "usr/sbin/isSuper"
+    },
+    {
+      "name": "routeprint",
+      "prefix": "x_routeprint",
+      "kind": "runtime",
+      "path": "usr/sbin/routeprint"
+    },
+    {
+      "name": "remotedir",
+      "prefix": "x_remotedir",
+      "kind": "runtime",
+      "path": "usr/sbin/remotedir"
+    },
+    {
+      "name": "accessworkstation",
+      "prefix": "x_accessworkstation",
+      "kind": "runtime",
+      "path": "usr/sbin/accessworkstation"
+    },
+    {
+      "name": "launch",
+      "prefix": "x_launch",
+      "kind": "runtime",
+      "path": "usr/sbin/launch"
+    },
+    {
+      "name": "dtUtilities",
+      "prefix": "x_dtutilities",
+      "kind": "runtime",
+      "path": "usr/sbin/dtUtilities"
+    },
+    {
+      "name": "dtSounds",
+      "prefix": "x_dtsounds",
+      "kind": "runtime",
+      "path": "usr/sbin/dtSounds"
+    },
+    {
+      "name": "ConvertLayout",
+      "prefix": "x_convertlayout",
+      "kind": "runtime",
+      "path": "usr/sbin/ConvertLayout"
+    },
+    {
+      "name": "webjumper",
+      "prefix": "x_webjumper",
+      "kind": "runtime",
+      "path": "usr/sbin/webjumper"
+    },
+    {
+      "name": "PrintPanel",
+      "prefix": "x_printpanel",
+      "kind": "runtime",
+      "path": "usr/sbin/PrintPanel"
+    },
+    {
+      "name": "sysmon",
+      "prefix": "x_sysmon",
+      "kind": "runtime",
+      "path": "usr/sbin/sysmon"
+    },
+    {
+      "name": "imdmonitor",
+      "prefix": "x_imdmonitor",
+      "kind": "runtime",
+      "path": "usr/sbin/imdmonitor"
+    },
+    {
+      "name": "sabgicons",
+      "prefix": "x_sabgicons",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/sabgicons"
+    },
+    {
+      "name": "runpanel",
+      "prefix": "x_runpanel",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/runpanel"
+    },
+    {
+      "name": "ssplay",
+      "prefix": "x_ssplay",
+      "kind": "runtime",
+      "path": "usr/sbin/ssplay"
+    },
+    {
+      "name": "dtshutdown",
+      "prefix": "x_dtshutdown",
+      "kind": "runtime",
+      "path": "usr/sysadm/privbin/dtshutdown"
+    },
+    {
+      "name": "runtask",
+      "prefix": "x_runtask",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/runtask",
+      "shared_components": [
+        {"prefix": "unixSender", "kind": "internal", "path": "usr/sysadm/authdso/unixSender.so"},
+        {"prefix": "unixReceiver", "kind": "internal", "path": "usr/sysadm/authdso/unixReceiver.so"},
+        {"prefix": "SaDtShutdownTask", "kind": "internal", "path": "usr/sysadm/taskdso/SaDtShutdownTask.so"},
+        {"prefix": "SaDtRebootTask", "kind": "internal", "path": "usr/sysadm/taskdso/SaDtRebootTask.so"},
+        {"prefix": "SaSysNetClass", "kind": "internal", "path": "usr/sysadm/adminclass/SaSysNetClass.so"},
+        {"prefix": "saAdminUI", "kind": "internal", "path": "usr/lib32/internal/libsaAdminUI.so"},
+        {"prefix": "saAdminObj", "kind": "internal", "path": "usr/lib32/internal/libsaAdminObj.so"},
+        {"prefix": "saUtil", "kind": "internal", "path": "usr/lib32/internal/libsaUtil.so"},
+        {"prefix": "saremote", "kind": "internal", "path": "usr/lib32/internal/libsaremote.so"},
+        {"prefix": "saUserAcct", "kind": "internal", "path": "usr/lib32/internal/libsaUserAcct.so"},
+        {"prefix": "saNetwork", "kind": "internal", "path": "usr/lib32/internal/libsaNetwork.so"},
+        {"prefix": "saPrivilege", "kind": "internal", "path": "usr/lib32/internal/libsaPrivilege.so"},
+        {"prefix": "saauth", "kind": "internal", "path": "usr/lib32/internal/libsaauth.so"},
+        {"prefix": "salog", "kind": "internal", "path": "usr/lib32/internal/libsalog.so"},
+        {"prefix": "imdUtil", "kind": "internal", "path": "usr/lib32/internal/libimdUtil.so"},
+        {"prefix": "imdXutil", "kind": "internal", "path": "usr/lib32/internal/libimdXutil.so"},
+        {"prefix": "imdModel", "kind": "internal", "path": "usr/lib32/internal/libimdModel.so"},
+        {"prefix": "imdIconPanel", "kind": "internal", "path": "usr/lib32/internal/libimdIconPanel.so"},
+        {"prefix": "imdFtrDB", "kind": "internal", "path": "usr/lib32/internal/libimdFtrDB.so"},
+        {"prefix": "imdFtrIcon", "kind": "internal", "path": "usr/lib32/internal/libimdFtrIcon.so"},
+        {"prefix": "imdApp", "kind": "internal", "path": "usr/lib32/internal/libimdApp.so"}
+      ]
+    },
+    {
+      "name": "runcatalog",
+      "prefix": "x_runcatalog",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/runcatalog",
+      "shared_components": [
+        {
+          "prefix": "SaProcessCatalog",
+          "kind": "internal",
+          "path": "usr/sysadm/catalogdso/SaProcessCatalog.so"
+        },
+        {
+          "prefix": "SaProcessPanel",
+          "kind": "internal",
+          "path": "usr/sysadm/paneldso/SaProcessPanel.so"
+        },
+        {
+          "prefix": "SaProcessClass",
+          "kind": "internal",
+          "path": "usr/sysadm/adminclass/SaProcessClass.so"
+        },
+        {
+          "prefix": "SaUserAccountClass",
+          "kind": "internal",
+          "path": "usr/sysadm/adminclass/SaUserAccountClass.so"
+        },
+        {
+          "prefix": "saAdminUI",
+          "kind": "internal",
+          "path": "usr/lib32/internal/libsaAdminUI.so"
+        },
+        {
+          "prefix": "saAdminObj",
+          "kind": "internal",
+          "path": "usr/lib32/internal/libsaAdminObj.so"
+        },
+        {
+          "prefix": "saUtil",
+          "kind": "internal",
+          "path": "usr/lib32/internal/libsaUtil.so"
+        },
+        {
+          "prefix": "saremote",
+          "kind": "internal",
+          "path": "usr/lib32/internal/libsaremote.so"
+        },
+        {
+          "prefix": "saUserAcct",
+          "kind": "internal",
+          "path": "usr/lib32/internal/libsaUserAcct.so"
+        },
+        {
+          "prefix": "saNetwork",
+          "kind": "internal",
+          "path": "usr/lib32/internal/libsaNetwork.so"
+        },
+        {
+          "prefix": "saPrivilege",
+          "kind": "internal",
+          "path": "usr/lib32/internal/libsaPrivilege.so"
+        },
+        {
+          "prefix": "saauth",
+          "kind": "internal",
+          "path": "usr/lib32/internal/libsaauth.so"
+        },
+        {
+          "prefix": "salog",
+          "kind": "internal",
+          "path": "usr/lib32/internal/libsalog.so"
+        },
+        {
+          "prefix": "imdUtil",
+          "kind": "internal",
+          "path": "usr/lib32/internal/libimdUtil.so"
+        },
+        {
+          "prefix": "imdXutil",
+          "kind": "internal",
+          "path": "usr/lib32/internal/libimdXutil.so"
+        },
+        {
+          "prefix": "imdModel",
+          "kind": "internal",
+          "path": "usr/lib32/internal/libimdModel.so"
+        },
+        {
+          "prefix": "imdIconPanel",
+          "kind": "internal",
+          "path": "usr/lib32/internal/libimdIconPanel.so"
+        },
+        {
+          "prefix": "imdFtrDB",
+          "kind": "internal",
+          "path": "usr/lib32/internal/libimdFtrDB.so"
+        },
+        {
+          "prefix": "imdFtrIcon",
+          "kind": "internal",
+          "path": "usr/lib32/internal/libimdFtrIcon.so"
+        },
+        {
+          "prefix": "imdApp",
+          "kind": "internal",
+          "path": "usr/lib32/internal/libimdApp.so"
+        }
+      ]
+    },
+    {
+      "name": "runexec",
+      "prefix": "x_runexec",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/runexec"
+    },
+    {
+      "name": "ipanel",
+      "prefix": "x_ipanel",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/ipanel"
+    },
+    {
+      "name": "permissions",
+      "prefix": "x_permissions",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/permissions"
+    },
+    {
+      "name": "privmgr",
+      "prefix": "x_privmgr",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/privmgr"
+    },
+    {
+      "name": "sharemgr",
+      "prefix": "x_sharemgr",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/sharemgr"
+    },
+    {
+      "name": "sharefinder",
+      "prefix": "x_sharefinder",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/sharefinder"
+    },
+    {
+      "name": "viewlog",
+      "prefix": "x_viewlog",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/viewlog"
+    },
+    {
+      "name": "glossary",
+      "prefix": "x_glossary",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/glossary"
+    },
+    {
+      "name": "adddefpriv",
+      "prefix": "x_adddefpriv",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/adddefpriv"
+    },
+    {
+      "name": "addpriv",
+      "prefix": "x_addpriv",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/addpriv"
+    },
+    {
+      "name": "addprivuser",
+      "prefix": "x_addprivuser",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/addprivuser"
+    },
+    {
+      "name": "checkpriv",
+      "prefix": "x_checkpriv",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/checkpriv"
+    },
+    {
+      "name": "rmdefpriv",
+      "prefix": "x_rmdefpriv",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/rmdefpriv"
+    },
+    {
+      "name": "rmpriv",
+      "prefix": "x_rmpriv",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/rmpriv"
+    },
+    {
+      "name": "rmprivuser",
+      "prefix": "x_rmprivuser",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/rmprivuser"
+    },
+    {
+      "name": "disableXhost",
+      "prefix": "x_disablexhost",
+      "kind": "runtime",
+      "path": "usr/lib/desktop/disableXhost"
+    },
+    {
+      "name": "forceout",
+      "prefix": "x_forceout",
+      "kind": "runtime",
+      "path": "usr/lib/desktop/forceout"
+    },
+    {
+      "name": "fserv",
+      "prefix": "x_fserv",
+      "kind": "runtime",
+      "path": "usr/lib/desktop/fserv"
+    },
+    {
+      "name": "iconbooktocatalog",
+      "prefix": "x_iconbooktocatalog",
+      "kind": "runtime",
+      "path": "usr/lib/desktop/iconbooktocatalog"
+    },
+    {
+      "name": "launcheffect",
+      "prefix": "x_launcheffect",
+      "kind": "runtime",
+      "path": "usr/lib/desktop/launcheffect"
+    },
+    {
+      "name": "outputd",
+      "prefix": "x_outputd",
+      "kind": "runtime",
+      "path": "usr/lib/desktop/outputd"
+    },
+    {
+      "name": "runout",
+      "prefix": "x_runout",
+      "kind": "runtime",
+      "path": "usr/lib/desktop/runout"
+    },
+    {
+      "name": "telldesktop",
+      "prefix": "x_telldesktop",
+      "kind": "runtime",
+      "path": "usr/lib/desktop/telldesktop"
+    },
+    {
+      "name": "typeCache",
+      "prefix": "x_typecache",
+      "kind": "runtime",
+      "path": "usr/lib/desktop/typeCache"
+    },
+    {
+      "name": "ov",
+      "prefix": "x_ov",
+      "kind": "runtime",
+      "path": "usr/sbin/ov"
+    },
+    {
+      "name": "desktophelp",
+      "prefix": "x_desktophelp",
+      "kind": "runtime",
+      "path": "usr/sbin/desktophelp"
+    },
+    {
+      "name": "makeDotDesktop",
+      "prefix": "x_makedotdesktop",
+      "kind": "runtime",
+      "path": "usr/lib/desktop/makeDotDesktop"
+    },
+    {
+      "name": "syserrpanel",
+      "prefix": "x_syserrpanel",
+      "kind": "runtime",
+      "path": "usr/sbin/syserrpanel"
+    },
+    {
+      "name": "sysmgr",
+      "prefix": "x_sysmgr",
+      "kind": "runtime",
+      "path": "usr/sysadm/bin/sysmgr"
+    },
+    {
+      "name": "LicenseManager",
+      "prefix": "x_licensemanager",
+      "kind": "runtime",
+      "path": "usr/etc/LicenseManager"
+    },
+    {
+      "name": "infosearch",
+      "prefix": "x_infosearch",
+      "kind": "runtime",
+      "path": "usr/sbin/infosearch"
+    },
+    {
+      "name": "xlistscrns",
+      "prefix": "x_xlistscrns",
+      "kind": "runtime",
+      "path": "usr/bin/X11/xlistscrns"
+    },
+    {
+      "name": "xlsatoms",
+      "prefix": "x_xlsatoms",
+      "kind": "runtime",
+      "path": "usr/bin/X11/xlsatoms"
+    },
+    {
+      "name": "xhost",
+      "prefix": "x_xhost",
+      "kind": "runtime",
+      "path": "usr/bin/X11/xhost"
+    },
+    {
+      "name": "newer",
+      "prefix": "x_newer",
+      "kind": "runtime",
+      "path": "usr/lib/desktop/newer"
+    },
+    {
+      "name": "logname",
+      "prefix": "x_logname",
+      "kind": "runtime",
+      "path": "usr/bin/logname"
+    },
+    {
+      "name": "chkconfig",
+      "prefix": "x_chkconfig",
+      "kind": "runtime",
+      "path": "sbin/chkconfig"
+    },
+    {
+      "name": "soundscheme",
+      "prefix": "x_soundscheme",
+      "kind": "runtime",
+      "path": "usr/sbin/soundscheme"
+    },
+    {
+      "name": "setPowerSaver",
+      "prefix": "x_setPowerSaver",
+      "kind": "runtime",
+      "path": "usr/lib/desktop/setPowerSaver"
+    },
+    {
+      "name": "audiostate",
+      "prefix": "x_audiostate",
+      "kind": "runtime",
+      "path": "usr/sbin/audiostate"
+    },
+    {
+      "name": "setAudioDevice",
+      "prefix": "x_setAudioDevice",
+      "kind": "runtime",
+      "path": "usr/sbin/setAudioDevice"
+    },
+    {
+      "name": "xdpyinfo",
+      "prefix": "x_xdpyinfo",
+      "kind": "runtime",
+      "path": "usr/bin/X11/xdpyinfo"
+    },
+    {
+      "name": "jot",
+      "prefix": "x_jot",
+      "kind": "runtime",
+      "path": "usr/sbin/jot"
+    },
+    {
+      "name": "bitmap",
+      "prefix": "x_bitmap",
+      "kind": "runtime",
+      "path": "usr/bin/X11/bitmap"
+    },
+    {
+      "name": "xedit",
+      "prefix": "x_xedit",
+      "kind": "runtime",
+      "path": "usr/bin/X11/xedit"
+    },
+    {
+      "name": "xfontsel",
+      "prefix": "x_xfontsel",
+      "kind": "runtime",
+      "path": "usr/bin/X11/xfontsel"
+    },
+    {
+      "name": "nedit",
+      "prefix": "x_nedit",
+      "kind": "runtime",
+      "path": "usr/sbin/nedit"
+    },
+    {
+      "name": "mediarecorder",
+      "prefix": "x_mediarecorder",
+      "kind": "runtime",
+      "path": "usr/sbin/mediarecorder"
+    },
+    {
+      "name": "soundeditor",
+      "prefix": "x_soundeditor",
+      "kind": "runtime",
+      "path": "usr/sbin/soundeditor"
+    },
+    {
+      "name": "imgview",
+      "prefix": "x_imgview",
+      "kind": "runtime",
+      "path": "usr/sbin/imgview"
+    },
+    {
+      "name": "sfplay",
+      "prefix": "x_sfplay",
+      "kind": "runtime",
+      "path": "usr/sbin/sfplay"
+    },
+    {
+      "name": "soundplayer",
+      "prefix": "x_soundplayer",
+      "kind": "runtime",
+      "path": "usr/sbin/soundplayer"
+    },
+    {
+      "name": "cdplayer",
+      "prefix": "x_cdplayer",
+      "kind": "runtime",
+      "path": "usr/sbin/cdplayer"
+    },
+    {
+      "name": "mediaplayer",
+      "prefix": "x_mediaplayer",
+      "kind": "runtime",
+      "path": "usr/sbin/mediaplayer"
+    },
+    {
+      "name": "dmplay",
+      "prefix": "x_dmplay",
+      "kind": "runtime",
+      "path": "usr/sbin/dmplay"
+    },
+    {
+      "name": "sfinfo",
+      "prefix": "x_sfinfo",
+      "kind": "runtime",
+      "path": "usr/sbin/sfinfo"
+    },
+    {
+      "name": "sfconvert",
+      "prefix": "x_sfconvert",
+      "kind": "runtime",
+      "path": "usr/sbin/sfconvert"
     }
   ],
   "shared_components": [

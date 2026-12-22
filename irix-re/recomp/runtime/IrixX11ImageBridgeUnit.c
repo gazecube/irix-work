@@ -5,6 +5,7 @@
 #include "IrixX11BridgeExtraAccess.h"
 #include "IrixX11WindowBridgeAccess.h"
 
+#include "IrixX11XkbEvent.h"
 #include <stdio.h>
 #include <wchar.h>
 
@@ -32,6 +33,7 @@ static int write_n32_event(IrixGuestRuntime *rt, IrixGuestAddr g,
     memset(p, 0, IRIX_N32_XEVENT_SIZE);
     irix_x11_trace_event(e, "n32");
 
+    if (irix_x11_write_xkb_bell(rt, g, guest_display, e)) return !rt->trapped;
     ew32(rt,g+0u,(uint32_t)e->type);
     if (e->type == 0) return !rt->trapped;
     if (e->type == KeyPress || e->type == KeyRelease || e->type == ButtonPress ||
@@ -190,7 +192,7 @@ static void bridge_XCheckWindowEvent(IrixGuestRuntime *rt,IrixGuestCpu *cpu){Iri
 static void bridge_XCheckTypedWindowEvent(IrixGuestRuntime *rt,IrixGuestCpu *cpu){IrixGuestAddr gd=(uint32_t)cpu->gpr[4];Display*d=irix_x11_primary_display_from_guest(gd);XEvent e;Bool ok=d?XCheckTypedWindowEvent(d,(Window)(uint32_t)cpu->gpr[5],(int)cpu->gpr[6],&e):False;if(ok)write_n32_event(rt,(uint32_t)cpu->gpr[7],gd,&e);cpu->gpr[2]=(uint32_t)ok;}
 static void bridge_XCheckMaskEvent(IrixGuestRuntime *rt,IrixGuestCpu *cpu){IrixGuestAddr gd=(uint32_t)cpu->gpr[4];Display*d=irix_x11_primary_display_from_guest(gd);XEvent e;Bool ok=d?XCheckMaskEvent(d,(long)(uint32_t)cpu->gpr[5],&e):False;if(ok)write_n32_event(rt,(uint32_t)cpu->gpr[6],gd,&e);cpu->gpr[2]=(uint32_t)ok;}
 
-static int guest_predicate(IrixGuestRuntime *rt,const IrixGuestCpu *caller,IrixGuestAddr pred,IrixGuestAddr gd,const XEvent*e,IrixGuestAddr arg){IrixGuestCpu c;IrixGuestAddr saved;if(!pred)return 0;if(!g_predicate_event)g_predicate_event=tmp_alloc(IRIX_N32_XEVENT_SIZE);if(!g_predicate_event||!write_n32_event(rt,g_predicate_event,gd,e))return 0;c=*caller;c.gpr[4]=gd;c.gpr[5]=g_predicate_event;c.gpr[6]=arg;saved=rt->current_pc;if(irix_guest_call(rt,&c,pred)!=0){rt->current_pc=saved;return 0;}rt->current_pc=saved;return c.gpr[2]?1:0;}
+static int guest_predicate(IrixGuestRuntime *rt,const IrixGuestCpu *caller,IrixGuestAddr pred,IrixGuestAddr gd,const XEvent*e,IrixGuestAddr arg){IrixGuestCpu c;IrixGuestAddr saved;if(!pred)return 0;if(!g_predicate_event)g_predicate_event=tmp_alloc(IRIX_N32_XEVENT_SIZE);if(!g_predicate_event||!write_n32_event(rt,g_predicate_event,gd,e))return 0;c=*caller;c.gpr[4]=gd;c.gpr[5]=g_predicate_event;c.gpr[6]=arg;c.gpr[25]=pred;saved=rt->current_pc;if(irix_guest_call(rt,&c,pred)!=0){rt->current_pc=saved;return 0;}rt->current_pc=saved;return c.gpr[2]?1:0;}
 extern int _XEventsQueued(Display *dpy, int mode);
 static int scan_if_event(IrixGuestRuntime *rt,IrixGuestCpu *cpu,int block){IrixGuestAddr gd=(uint32_t)cpu->gpr[4],out=(uint32_t)cpu->gpr[5],pred=(uint32_t)cpu->gpr[6],arg=(uint32_t)cpu->gpr[7];Display*d=irix_x11_primary_display_from_guest(gd);XEvent*held=0,e;size_t n=0,cap=0,i;int limit,ok=0;if(!d||!pred)return 0;if(!block){XLockDisplay(d);(void)_XEventsQueued(d,QueuedAfterReading);XUnlockDisplay(d);}limit=block?-1:XPending(d);while(block||limit-->0){if(XNextEvent(d,&e)!=0&&rt->trapped)break;if(guest_predicate(rt,cpu,pred,gd,&e,arg)){ok=1;write_n32_event(rt,out,gd,&e);break;}if(n==cap){size_t nc=cap?cap*2u:16u;XEvent*p=(XEvent*)realloc(held,nc*sizeof(*p));if(!p)break;held=p;cap=nc;}held[n++]=e;if(rt->trapped)break;}for(i=n;i>0;--i)XPutBackEvent(d,&held[i-1u]);free(held);return ok;}
 static void bridge_XCheckIfEvent(IrixGuestRuntime *rt,IrixGuestCpu *cpu){cpu->gpr[2]=(uint32_t)scan_if_event(rt,cpu,0);}

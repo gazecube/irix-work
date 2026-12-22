@@ -320,32 +320,13 @@ static uint32_t irix_status_flags_from_host(int flags)
 
 static void bridge_ioctl(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 {
-    int fd = (int)(int32_t)cpu->gpr[4];
-    uint32_t cmd = (uint32_t)cpu->gpr[5];
-    IrixGuestAddr arg = (uint32_t)cpu->gpr[6];
-    void *p;
-
-    /*
-     * Direct libc ioctl imports bypass the raw syscall dispatcher.  Marshal
-     * the pointer-bearing IRIX tty controls that xwsh uses here; scalar
-     * controls can be forwarded unchanged to the IRIX spty module.
-     */
-    switch (cmd) {
-    case 0x80087467u: /* IRIX TIOCSWINSZ */
-    case 0x40087468u: /* IRIX TIOCGWINSZ */
-        p = arg ? irix_guest_ptr(rt, arg, 8u) : NULL;
-        if (!p) {
-            errno = EFAULT;
-            ret_i32(cpu, -1);
-            return;
-        }
-        ret_i32(cpu, ioctl(fd, (unsigned long)cmd, p));
-        return;
-    default:
-        ret_i32(cpu, ioctl(fd, (unsigned long)cmd,
-                           (unsigned long)(uint32_t)arg));
-        return;
-    }
+    /* libc and raw syscalls must share IRIX command-number and structure
+     * conversion. Forwarding these to Linux unchanged loses window sizes
+     * and can interpret a big-endian termio as a Linux termios. */
+    IrixGuestCpu call = *cpu;
+    call.gpr[2] = SYS_ioctl;
+    irix_guest_syscall(rt, &call);
+    ret_i32(cpu, call.gpr[7] ? -1 : (int32_t)call.gpr[2]);
 }
 
 static void bridge_fcntl(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
@@ -1299,12 +1280,39 @@ static void bridge_dlopen(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
     ret_i32(cpu, 0);
 }
 
+/* GL extension lookup must return a callable bridge entry, rather than an
+ * importing DSO's MIPS stub (whose GP belongs to a different object). */
+extern IrixGuestFunction irix_gl_bridge_lookup(const char *) __attribute__((weak));
+
 static void bridge_dlsym(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 {
     IrixGuestAddr guest_name = (uint32_t)cpu->gpr[5];
     const char *name = guest_name ? irix_guest_cstr(rt, guest_name, 1024u) : NULL;
     size_t i;
 
+    if (name && name[0] == 'g' && name[1] == 'l' && irix_gl_bridge_lookup) {
+        IrixGuestFunction function = irix_gl_bridge_lookup(name);
+        if (function) {
+            IrixGuestAddr address;
+            for (i = 0; i < rt->function_count; i++) {
+                const IrixGuestFunctionEntry *entry = &rt->functions[i];
+                if (entry->function == function && entry->name && !strncmp(entry->name, "dlsym-gl:", 9)) {
+                    ret_i32(cpu, (int32_t)entry->address); return;
+                }
+            }
+            address = irix_guest_xt_compat_alloc(rt, 4u);
+            if (address) {
+                char *label = malloc(strlen(name) + 10u);
+                if (label) {
+                    sprintf(label, "dlsym-gl:%s", name);
+                    if (irix_guest_register_function(rt, address, function, label) == 0) {
+                        ret_i32(cpu, (int32_t)address); return;
+                    }
+                    free(label);
+                }
+            }
+        }
+    }
     if (name) {
         for (i = 0; i < rt->function_count; ++i) {
             const IrixGuestFunctionEntry *e = &rt->functions[i];
@@ -1739,9 +1747,39 @@ static void bridge_updwtmpx(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 
 static void bridge_putenv(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 {
-    char *s = (char *)irix_guest_cstr(rt, (uint32_t)cpu->gpr[4], 65536u);
-    (void)rt;
-    ret_i32(cpu, s ? putenv(s) : (errno = EFAULT, -1));
+    const char *guest_s = irix_guest_cstr(rt, (uint32_t)cpu->gpr[4], 65536u);
+    const char *equals;
+    char *name;
+    int result;
+
+    if (!guest_s) {
+        errno = EFAULT;
+        ret_i32(cpu, -1);
+        return;
+    }
+
+    /* putenv retains its argument in environ, but guest_s points into the
+     * translated image and is unmapped when that image is torn down. Copy
+     * the value through setenv so libc owns the stored name and value. */
+    equals = strchr(guest_s, '=');
+    if (!equals) {
+        ret_i32(cpu, unsetenv(guest_s));
+        return;
+    }
+    if (equals == guest_s) {
+        errno = EINVAL;
+        ret_i32(cpu, -1);
+        return;
+    }
+    name = strndup(guest_s, (size_t)(equals - guest_s));
+    if (!name) {
+        errno = ENOMEM;
+        ret_i32(cpu, -1);
+        return;
+    }
+    result = setenv(name, equals + 1, 1);
+    free(name);
+    ret_i32(cpu, result);
 }
 
 int irix_signal_install(int irix_sig, uint32_t handler);
