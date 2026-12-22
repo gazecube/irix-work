@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""xsgi-layout FILE : write an X config for the monitors that are plugged into the Radeon right now.
+
+Run by ~/.xserverrc before every start of Xsgi, so no connector name is written down anywhere.
+One monitor: one screen, on whatever connector it is.  Two: separate screens :0.0 and :0.1 (ZaphodHeads); the
+one with the larger picture is :0.0.  A 5:4 1280x1024 panel runs 1280x960, as the P900 it stands in for.
+Other graphics cards stay out: Xsgi stops when one of them cannot do its planes.
+
+~/.config/xsgi-modes (optional) asks for another mode, one line for each monitor size:
+    1920x1080 72            the panel whose own mode is 1920x1080 runs at 72 Hz (reduced blanking)
+Test a rate with xrandr first.  If a monitor stays dark, delete the file from another console.
+"""
+import glob
+import math
+import os
+import re
+import sys
+
+SYS = os.environ.get('XSGI_LAYOUT_SYSFS', '/sys/class/drm')         # another place for the tests
+MODES = os.environ.get('XSGI_LAYOUT_MODES', os.path.expanduser('~/.config/xsgi-modes'))
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return ''
+
+
+def outputs():
+    """[(driver's output name, width, height)] of the connected monitors of the first Radeon that has any"""
+    for card in sorted(glob.glob(SYS + '/card[0-9]*')):
+        if '-' in os.path.basename(card) or os.path.basename(os.path.realpath(card + '/device/driver')) != 'radeon':
+            continue
+        conns = []
+        for c in glob.glob(card + '-*') or glob.glob(card + '/' + os.path.basename(card) + '-*'):
+            m = re.match(r'card\d+-(.+)-(\d+)$', os.path.basename(c))
+            if m:
+                conns.append((int(read(c + '/connector_id') or 0), m[1], int(m[2]), c))
+        found, count = [], {'DVI': 0, 'HDMI': 0}
+        for _, kind, number, c in sorted(conns):
+            # the driver counts all DVI and all HDMI connectors through; the others keep the kernel's number, from 0
+            short = kind.split('-')[0]
+            if short in count:
+                name = '%s-%d' % (short, count[short])
+                count[short] += 1
+            else:
+                name = '%s-%d' % ({'DP': 'DisplayPort'}.get(kind, kind), number - 1)
+            if read(c + '/status').strip() == 'connected':
+                m = re.match(r'(\d+)x(\d+)', read(c + '/modes'))
+                found.append((name, int(m[1]) if m else 0, int(m[2]) if m else 0))
+        if found:
+            return found
+    return []
+
+
+def reduced(w, h, hz):
+    """VESA CVT reduced blanking, for any refresh rate"""
+    line = (1e6 / hz - 460) / h
+    vblank = max(int(460 / line) + 1, 3 + 5 + 6)
+    clock = math.floor(hz * (w + 160) * (h + vblank) / 250000) * .25
+    return 'Modeline "%dx%d_%g" %.2f %d %d %d %d %d %d %d %d +hsync -vsync' % (
+        w, h, hz, clock, w, w + 48, w + 80, w + 160, h, h + 3, h + 8, h + vblank)
+
+
+def monitor(i, w, h):
+    wish = {}
+    for l in read(MODES).splitlines():
+        m = re.match(r'\s*(\d+)x(\d+)\s+(\d+(?:\.\d+)?)\s*(#.*)?$', l)
+        if m and 24 <= float(m[3]) <= 200:
+            wish[int(m[1]), int(m[2])] = float(m[3])
+    s = 'Section "Monitor"\n    Identifier "Monitor-%d"\n' % i
+    if (w, h) in wish:
+        hz = wish[w, h]
+        s += '    %s\n    Option "PreferredMode" "%dx%d_%g"\n' % (reduced(w, h, hz), w, h, hz)
+    elif (w, h) == (1280, 1024):
+        s += '    Modeline "1280x960" 85.25 1280 1328 1360 1440 960 963 967 988 +hsync -vsync\n    Option "PreferredMode" "1280x960"\n'
+    return s + 'EndSection\n'
+
+
+def config(outs):
+    outs = sorted(outs, key=lambda o: -o[1] * o[2])[:2]             # a Radeon of this age drives two separate screens
+    s = '# written by xsgi-layout at every start; changes here are lost\n'
+    s += 'Section "ServerFlags"\n    Option "AutoAddGPU" "off"\nEndSection\n'
+    for i, (name, w, h) in enumerate(outs):
+        s += monitor(i, w, h)
+        s += 'Section "Device"\n    Identifier "Radeon-%d"\n    Driver "radeon"\n' % i
+        if len(outs) > 1:
+            s += '    Option "ZaphodHeads" "%s"\n    Screen %d\n' % (name, i)
+        s += '    Option "Monitor-%s" "Monitor-%d"\nEndSection\n' % (name, i)
+        s += 'Section "Screen"\n    Identifier "Screen-%d"\n    Device "Radeon-%d"\n    Monitor "Monitor-%d"\nEndSection\n' % (i, i, i)
+    s += 'Section "ServerLayout"\n    Identifier "Layout"\n'
+    for i in range(len(outs)):
+        s += '    Screen %d "Screen-%d"%s\n' % (i, i, ' RightOf "Screen-0"' if i else ' 0 0')
+    return s + '    Option "Xinerama" "off"\nEndSection\n'
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    outs = outputs()
+    if not outs:
+        sys.exit('xsgi-layout: no monitor found on a Radeon')
+    with open(sys.argv[1] + '.new', 'w') as f:
+        f.write(config(outs))
+    os.replace(sys.argv[1] + '.new', sys.argv[1])
+    print('xsgi-layout:', ', '.join('%s %dx%d' % o for o in outs))
