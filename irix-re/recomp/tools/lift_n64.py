@@ -580,6 +580,16 @@ class Lifter:
         return '%sr2 = %s(%s);%s%s' % (pre, CALLT % target, ', '.join(self.args()), post, self.narrow(proto['ret']) if proto else R3IN)
 
     def tail(self, target, name=None, wide=False):
+        # The frame is gone by now, so the callee finds this function's own stack arguments, also those it never looked at itself:
+        # IRIS GL's functions go through a small one that jumps on (mapw has nine arguments).
+        keep, self.out_slots, self.jumping = self.out_slots, 8, True
+        self.nstack = max(self.nstack, 8)
+        try:
+            return self.tail1(target, name, wide)
+        finally:
+            self.out_slots, self.jumping = keep, False
+
+    def tail1(self, target, name, wide):
         proto = self.img.protos.get(name) if name else None
         if PW == 4:
             return '{ %s %s }' % (self.call(target, name, wide), self.ret())
@@ -589,6 +599,8 @@ class Lifter:
         return '{ %sreturn %s(%s); }' % (pre, CALLT % target, ', '.join(self.args()))
 
     def outarg(self, k):
+        if self.jumping:
+            return 's%d' % k
         return '*(uint64_t *)(uintptr_t)(r29 + %d)' % (8 * k) if self.dyn else '*(uint64_t *)(frame + %d)' % (8 * k)
 
     def second_result(self, body):
@@ -1092,6 +1104,7 @@ class Lifter:
             self.va = F > 0
         self.fsize = F + 8 * VA_SLOTS if self.va else F
         self.nstack = 0
+        self.jumping = False
         # Outgoing stack arguments are the slots at the bottom of the frame that the function only stores to: it
         # never loads them back and never takes their address.  A narrow store there (an int written to the last
         # four bytes of its slot, the big-endian lane) is widened to the whole slot, which is what the callee reads.
