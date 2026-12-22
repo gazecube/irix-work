@@ -505,6 +505,34 @@ run_pending(void)
     }
 }
 
+/* The Print key takes a picture of the screen with all its layers (native/screenshot).  Grabbed here because 4Dwm's own key
+ * bindings stop working while Num Lock is on. */
+static const char shot[] = "/usr/local/bin/screenshot";
+static KeyCode print_key;
+
+static void
+grab_print(void)
+{
+    static const unsigned locks[4] = { 0, LockMask, Mod2Mask, LockMask | Mod2Mask };
+    int i;
+
+    print_key = XKeysymToKeycode(dpy, XK_Print);
+    if (print_key && access(shot, X_OK) == 0)
+        for (i = 0; i < 4; i++)
+            XGrabKey(dpy, print_key, locks[i], root, True, GrabModeAsync, GrabModeAsync);
+}
+
+static void
+take_shot(void)
+{
+    if (fork() == 0) {
+        close(ConnectionNumber(dpy));
+        setenv("DISPLAY", DisplayString(dpy), 1);
+        execl(shot, shot, (char *)NULL);
+        _exit(127);
+    }
+}
+
 int
 main(void)
 {
@@ -536,6 +564,8 @@ main(void)
      * SubstructureNotify; 4Dwm owns SubstructureRedirect and we do not need it. */
     XSelectInput(dpy, root, SubstructureNotifyMask);
     fd = ConnectionNumber(dpy);
+    signal(SIGCHLD, SIG_IGN);
+    grab_print();
     signal(SIGINT, onsig);
     signal(SIGTERM, onsig);
     fprintf(stderr, "ewmhd: running on screen %d (%dx%d)\n", scr, sw, sh);
@@ -569,6 +599,10 @@ main(void)
                     drag(ev.xclient.window, (int)ev.xclient.data.l[0], (int)ev.xclient.data.l[1],
                          (int)ev.xclient.data.l[2]);
                 }
+                break;
+            case KeyPress:
+                if (ev.xkey.keycode == print_key)
+                    take_shot();
                 break;
             case ReparentNotify:
                 if (ev.xreparent.parent != root)

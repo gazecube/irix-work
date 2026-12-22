@@ -10,6 +10,8 @@ already understands; it changes nothing in 4Dwm.
   screen and raised; leaving restores hints, size and place.
 - `_NET_WM_MOVERESIZE`: move and the eight resize directions, driven by a pointer
   grab; Escape cancels; the drag ends on button release.
+- The Print key runs `/usr/local/bin/screenshot` (../native/screenshot), if it is installed: a
+  picture of the screen with all its layers, into the home folder.
 - `_NET_SUPPORTED` / `_NET_SUPPORTING_WM_CHECK` so clients know to ask.
 
 One instance per X screen: `ewmhd` (uses `$DISPLAY`'s screen), e.g.
