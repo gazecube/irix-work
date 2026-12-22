@@ -39,3 +39,15 @@ irix-re/kernel/modules.order
 
 # additions of your own to the Makefile
 /local.mk
+
+# SGI's files that the early analysis used, and a personal program: here on disk, not in the repository
+/irix-re*/evidence/fm
+/irix-re*/evidence/fmprefs
+/irix-re*/evidence/*.tar
+/irix-re*/evidence/*.icon
+/irix-re*/evidence/Fmprefs(1)
+/irix-re*/evidence/Desktop
+/irix-re*/evidence/DtUtilities
+/irix-re*/evidence/FileManager
+/irix-re*/evidence/FloppyTest
+/vlc-motif/
