@@ -1328,7 +1328,7 @@ def swap_data(img):
             i = a - base
             if 0 <= i < n and not strs[i] and not img.width.get(a) and a not in img.typed and (a - a % 8) not in img.covered:
                 j = i
-                while j < n and (0x20 <= b[j] < 0x7f or b[j] in (9, 10, 13)):
+                while j < n and nm_swap.is_text(b, j):
                     j += 1
                 if i < j < n and b[j] == 0 and (j - i >= 2 or b[i + 1:(i | 3) + 1].count(0) == (i | 3) - i):
                     strs[i:j + 1] = b'\1' * (j + 1 - i)
