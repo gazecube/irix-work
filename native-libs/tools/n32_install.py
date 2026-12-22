@@ -23,7 +23,7 @@ SRC = '/home/nekron/opt/claude-work/n32/live'
 TREE = '/home/nekron/Projects/irix-work/IRIX-TREE'
 GFXINFO = '/home/nekron/Projects/irix-work/desktop-integration/native/gfxinfo/gfxinfo'
 OLDPATH = b'/home/nekron/opt/claude-work/n32/live/lib\0'
-NEWPATH = b'/usr/lib32:/usr/lib32/internal\0'
+NEWPATH = b'/usr/lib32:/usr/lib32/internal:/usr/sysadm/adminclass\0'
 OLDLIBS = '/usr/lib/irix-recomp-old'
 MANIFEST = '/usr/lib/irix-recomp.manifest'
 JOURNAL = '/usr/lib/irix-native.journal'
@@ -68,19 +68,34 @@ PROGS = {
     'audiostate': '/usr/sbin/audiostate',
     'imdmonitor': '/usr/sbin/imdmonitor',
     'syserrpanel': '/usr/sbin/syserrpanel',
+    'runcatalog': '/usr/sysadm/bin/runcatalog',
+    'runtask': '/usr/sysadm/bin/runtask',
+    'runexec': '/usr/sysadm/bin/runexec',
+    'runpanel': '/usr/sysadm/bin/runpanel',
+    'runpriv': '/usr/sysadm/bin/runpriv',
+    'listProc': '/usr/sysadm/privbin/listProc',
+    'killproc': '/usr/sysadm/privbin/killproc',
     'chkconfig': '/sbin/chkconfig',
     'bsh': '/sbin/bsh',
     'repaint-fm': '/usr/local/bin/repaint-fm',
 }
-WITH = {'sysmgr': ['ghinvMain', 'memdetail', 'gfxinfo']}
+WITH = {'sysmgr': ['ghinvMain', 'memdetail', 'gfxinfo'], 'runcatalog': ['runtask', 'runexec', 'runpanel', 'runpriv', 'listProc', 'killproc']}
+# SGI's runpriv starts the helpers in privbin as root, for those whom /var/sysadm allows it; its own checks want everything owned by root
+MODE = {'runpriv': 0o4755}
+DIRS = {'runpriv': ['/var/sysadm/privhome']}
+# where a library lives, if not in /usr/lib32
+LIBDIRS = ['/usr/lib32/internal'] + ['/usr/sysadm/' + d for d in ('adminclass', 'authdso', 'catalogdso', 'paneldso', 'taskdso')]
 # "menu": SGI's own Toolchest menu and what it starts that was never installed; files as they are, and links
 MENU = ['/usr/lib/X11/system.chestrc', '/usr/lib/X11/system.4Dwmrc', '/usr/sbin/winterm', '/usr/sbin/startconsole', '/usr/lib/desktop/togglexhost']
 LINKS = {'/usr/sbin/ipanel': '../../usr/sysadm/bin/ipanel', '/usr/sbin/SoftwareManager': 'swmgr', '/usr/bin/X11/xset': '../xset'}
 # built from source, not lifted
 SOURCE = {'repaint-fm': '/home/nekron/opt/claude-work/bin/repaint-fm', 'gfxinfo': GFXINFO, 'bsh': '/home/nekron/opt/claude-work/bsh/fresh/bsh', 'chkconfig': '/home/nekron/opt/claude-work/n32/t/src/chkconfig'}
+SYSADM = {d: sorted(os.listdir('%s/usr/sysadm/%s' % (TREE, d))) for d in ('catalogdso', 'paneldso', 'taskdso')}
 BY_NAME = {
     'libwioutil.so.1': ['libfile.so.1', 'libhttp.so.1', 'libftp.so.1'],
     'libdmedia.so.1': ['libaudioconvert.so', 'libaudiorateconv.so'],
+    'runcatalog': SYSADM['catalogdso'] + SYSADM['paneldso'],
+    'runtask': SYSADM['taskdso'],
     'libifl.so': ['libifl%s.so' % f for f in ('GIF', 'JFIF', 'PNG', 'SGI', 'TIFF', 'XBM', 'XPM', 'BMP', 'PPM')],
 }
 
@@ -133,8 +148,13 @@ class Installer:
 
 def content(path):
     b = open(path, 'rb').read()
-    if OLDPATH in b:
-        b = b.replace(OLDPATH, NEWPATH.ljust(len(OLDPATH), b'\0'))
+    i = b.find(OLDPATH)
+    while i >= 0:                              # the copy's path is padded with zeros to the length of the build's
+        room = b[i:i + max(len(OLDPATH), len(NEWPATH))]
+        if room.rstrip(b'\0') != OLDPATH[:-1]:
+            sys.exit('no room for the library path in ' + path)
+        b = b[:i] + NEWPATH.ljust(len(room), b'\0') + b[i + len(room):]
+        i = b.find(OLDPATH)
     return b
 
 
@@ -168,15 +188,14 @@ def install(ins, names):
             sys.exit('not built: %s' % files[n])
     libs = libraries([f for n, f in files.items() if n not in SOURCE])
     print('libraries:')
-    for d in ('/usr/lib32/internal', OLDLIBS + '/internal'):
-        ins.makedirs(d)
     dropped = set()
     for n in libs:
-        inside = os.path.exists('%s/usr/lib32/internal/%s' % (TREE, n))
-        rel = ('internal/' if inside else '') + n
-        path = '/usr/lib32/' + rel
+        d = next((d for d in LIBDIRS if os.path.exists('%s%s/%s' % (TREE, d, n))), '/usr/lib32')
+        path, old = '%s/%s' % (d, n), OLDLIBS + d.replace('/usr/lib32', '').replace('/usr', '')
+        ins.makedirs(d)
+        ins.makedirs(old)
         if os.path.lexists(ins.at(path)) and path not in ins.ours:
-            ins.move(path, '%s/%s' % (OLDLIBS, rel))
+            ins.move(path, '%s/%s' % (old, n))
             dropped.add(path)
         ins.write(path, content('%s/lib/%s' % (SRC, n)), 0o755)
     print('programs:')
@@ -185,7 +204,9 @@ def install(ins, names):
         ins.makedirs(os.path.dirname(path))
         if os.path.lexists(ins.at(path)) and path not in ins.ours:
             ins.move(path, path + '_old')
-        ins.write(path, content(files[n]), 0o755)
+        ins.write(path, content(files[n]), MODE.get(n, 0o755))
+        for d in DIRS.get(n, []):
+            ins.makedirs(d)
     if 'bsh' in names:
         links(ins, {'/bin/bsh': '../sbin/bsh', '/usr/bin/bsh': '../../sbin/bsh'})
     if dropped:

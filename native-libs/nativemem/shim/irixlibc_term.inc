@@ -79,6 +79,7 @@ int irix_ioctl(int fd, int req, ...)
     unsigned long hreq = (unsigned)req;
     int r;
     va_start(ap, req); a = va_arg(ap, uintptr_t); va_end(ap);
+    if ((q & ~0xffu) == 0x7100) return proc_ioctl(fd, n, a);    /* 'q': <sys/procfs.h> */
     if ((q & ~0xffu) == 0x5400) {                               /* 'T' */
         if (n == 1 || n == 201) return term_get(fd, a, n == 201, 1);
         if (n >= 2 && n <= 4) return term_set(fd, t_when[n - 2], a, 0, 1);
