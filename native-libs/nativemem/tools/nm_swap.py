@@ -147,6 +147,12 @@ class Dwarf:
                     self.leaves(et, base + i * es, out, stats)
 
 
+def is_text(b, k):
+    """Byte k can be part of a string: printable, white space, or the ESC of a terminal's control sequence."""
+    c = b[k]
+    return 0x20 <= c < 0x7f or c in (9, 10, 13) or (c == 0x1b and k + 1 < len(b) and b[k + 1] in b'[OP')
+
+
 def string_mask(img, aligned_start=False):
     """Mark bytes of NUL-terminated printable runs (>= 2 chars, or a lone character filling its word). MIPSpro puts string
     literals in plain .rodata, where the word-swap default would reverse them."""
@@ -155,7 +161,7 @@ def string_mask(img, aligned_start=False):
     i = 0
     while i < n:
         j = i
-        while j < n and (0x20 <= img[j] < 0x7f or img[j] in (9, 10, 13)):
+        while j < n and is_text(img, j):
             j += 1
         # >= 2 printable characters ("OK"), or one character that fills a word on its own ("/", ":", "\n"):
         # shorter literals are word-swapped to garbage otherwise
