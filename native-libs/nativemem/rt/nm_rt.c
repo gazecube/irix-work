@@ -243,7 +243,8 @@ void nm_init(const NmImage *img)
 /* Mixed-width access detector: remembers the width of the last guest-code write to
    each byte and reports reads at a different width (endianness hazards). */
 static uint8_t *g_shadow[1u << 20];
-typedef struct { uint32_t pc, addr; uint8_t rw, ww; } NmHaz;
+static uint32_t *g_shadow_pc[1u << 20];
+typedef struct { uint32_t pc, addr, writer_pc; uint8_t rw, ww; } NmHaz;
 static NmHaz g_haz[4096]; static unsigned g_nhaz;
 static void nm_shadow_report(void)
 {
@@ -251,8 +252,9 @@ static void nm_shadow_report(void)
     fprintf(stderr, "nativemem: %u distinct mixed-width read sites\n", g_nhaz);
     for (i = 0; i < g_nhaz; i++) {
         IrixGuestFunctionEntry *fe = irix_guest_find_function(&g_rt, g_haz[i].pc);
-        fprintf(stderr, "  pc %08x addr %08x read %u last-write %u %s\n", g_haz[i].pc, g_haz[i].addr,
-                g_haz[i].rw, g_haz[i].ww, fe && fe->name ? fe->name : "");
+        fprintf(stderr, "  pc %08x addr %08x read %u last-write %u at %08x %s\n",
+                g_haz[i].pc, g_haz[i].addr, g_haz[i].rw, g_haz[i].ww,
+                g_haz[i].writer_pc, fe && fe->name ? fe->name : "");
     }
 }
 void nm_shadow(IrixGuestRuntime *rt, IrixGuestAddr a, unsigned w, int is_write)
@@ -263,13 +265,25 @@ void nm_shadow(IrixGuestRuntime *rt, IrixGuestAddr a, unsigned w, int is_write)
     if (a >= 0xf0000000u) return;
     for (i = 0; i < w; i++) {
         uint32_t ad = a + i;
-        uint8_t *pg = g_shadow[ad >> 12];
-        if (!pg) { if (!is_write) continue; pg = g_shadow[ad >> 12] = calloc(4096, 1); }
-        if (is_write) pg[ad & 0xfff] = (uint8_t)w;
-        else if (pg[ad & 0xfff] && pg[ad & 0xfff] != w && g_nhaz < 4096) {
+        unsigned page = ad >> 12, offset = ad & 0xfff;
+        uint8_t *pg = g_shadow[page];
+        if (!pg) {
+            if (!is_write) continue;
+            pg = g_shadow[page] = calloc(4096, 1);
+            g_shadow_pc[page] = calloc(4096, sizeof(*g_shadow_pc[page]));
+            if (!pg || !g_shadow_pc[page]) continue;
+        }
+        if (is_write) {
+            pg[offset] = (uint8_t)w;
+            g_shadow_pc[page][offset] = rt->current_pc;
+        }
+        else if (pg[offset] && pg[offset] != w && g_nhaz < 4096) {
             unsigned j;
             for (j = 0; j < g_nhaz; j++) if (g_haz[j].pc == rt->current_pc) break;
-            if (j == g_nhaz) g_haz[g_nhaz++] = (NmHaz){ rt->current_pc, a, (uint8_t)w, pg[ad & 0xfff] };
+            if (j == g_nhaz)
+                g_haz[g_nhaz++] = (NmHaz){ rt->current_pc, a,
+                    g_shadow_pc[page] ? g_shadow_pc[page][offset] : 0,
+                    (uint8_t)w, pg[offset] };
             return;
         }
     }

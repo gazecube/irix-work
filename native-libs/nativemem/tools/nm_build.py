@@ -4,6 +4,7 @@
     nm_build.py LIB.a CORPUS_LIB.so OUTDIR
 """
 import os
+import json
 import sys
 from pathlib import Path
 
@@ -21,7 +22,11 @@ orig_write = L.StackLink.write
 
 
 def write(self, outdir):
-    nm_swap.apply(self, so)
+    byte_arrays = ()
+    if os.environ.get('NM_DATA_TYPES'):
+        with open(os.environ['NM_DATA_TYPES']) as profile:
+            byte_arrays = json.load(profile)['byte_arrays']
+    nm_swap.apply(self, so, byte_arrays=byte_arrays)
     orig_write(self, outdir)
     nm_swap.swap_got(self, str(Path(outdir) / 'small.bin'))
     nm_swap.swap_synthetic(self, str(Path(outdir) / 'main.bin'))

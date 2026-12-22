@@ -1,0 +1,214 @@
+{
+  "sites": [
+    {
+      "pc": "0x500effd4",
+      "instruction": "0x93a1011f",
+      "access": "stack_u8",
+      "owner": "XmStringDrawLine optimized argument"
+    },
+    {
+      "pc": "0x500f03a0",
+      "instruction": "0x93ac0107",
+      "access": "stack_u8",
+      "owner": "XmString draw alignment argument"
+    },
+    {
+      "pc": "0x500f03a4",
+      "instruction": "0x93aa010f",
+      "access": "stack_u8",
+      "owner": "XmString draw layout direction argument"
+    },
+    {
+      "pc": "0x500f03cc",
+      "instruction": "0x93ab011f",
+      "access": "stack_u8",
+      "owner": "XmString draw image argument"
+    },
+    {
+      "pc": "0x500ee590",
+      "instruction": "0x8ca50000",
+      "access": "read",
+      "owner": "optimized line extent"
+    },
+    {
+      "pc": "0x500ee608",
+      "instruction": "0x8cc60000",
+      "access": "read",
+      "owner": "optimized line extent"
+    },
+    {
+      "pc": "0x500ee670",
+      "instruction": "0x8cc60000",
+      "access": "read",
+      "owner": "optimized line extent"
+    },
+    {
+      "pc": "0x500ee70c",
+      "instruction": "0x8cc60000",
+      "access": "read",
+      "owner": "optimized line extent"
+    },
+    {
+      "pc": "0x500ee780",
+      "instruction": "0x8ca50000",
+      "access": "read",
+      "owner": "optimized line metrics"
+    },
+    {
+      "pc": "0x500ee7f8",
+      "instruction": "0x8cc60000",
+      "access": "read",
+      "owner": "optimized line metrics"
+    },
+    {
+      "pc": "0x500ee848",
+      "instruction": "0x8cc60000",
+      "access": "read",
+      "owner": "optimized line metrics"
+    },
+    {
+      "pc": "0x500ee8ac",
+      "instruction": "0x8cc60000",
+      "access": "read",
+      "owner": "optimized line metrics"
+    },
+    {
+      "pc": "0x500eefcc",
+      "instruction": "0x8e050000",
+      "access": "header",
+      "owner": "string extent dispatch"
+    },
+    {
+      "pc": "0x500ef134",
+      "instruction": "0x8c860000",
+      "access": "header",
+      "owner": "empty dispatch"
+    },
+    {
+      "pc": "0x500f030c",
+      "instruction": "0x8e840000",
+      "access": "header",
+      "owner": "draw optimized/nonoptimized dispatch"
+    },
+    {
+      "pc": "0x500f0344",
+      "instruction": "0x8e810000",
+      "access": "read",
+      "owner": "draw optimized header"
+    },
+    {
+      "pc": "0x500f062c",
+      "instruction": "0x8e8d0000",
+      "access": "header",
+      "owner": "draw nonoptimized header"
+    },
+    {
+      "pc": "0x500f0ba0",
+      "instruction": "0x8c420000",
+      "access": "read",
+      "owner": "optimized-header creation"
+    },
+    {
+      "pc": "0x500f0bcc",
+      "instruction": "0xaca10000",
+      "access": "write",
+      "owner": "optimized-header creation"
+    },
+    {
+      "pc": "0x500f0bdc",
+      "instruction": "0x8ca60000",
+      "access": "read",
+      "owner": "optimized-header creation"
+    },
+    {
+      "pc": "0x500f0bf0",
+      "instruction": "0xaca60000",
+      "access": "write",
+      "owner": "optimized-header creation"
+    },
+    {
+      "pc": "0x500f0bf4",
+      "instruction": "0x8e460000",
+      "access": "read",
+      "owner": "optimized-header creation"
+    },
+    {
+      "pc": "0x500f0c24",
+      "instruction": "0xae4a0000",
+      "access": "write",
+      "owner": "optimized-header creation"
+    },
+    {
+      "pc": "0x500f0d0c",
+      "instruction": "0x8e410000",
+      "access": "read",
+      "owner": "optimized-header creation"
+    },
+    {
+      "pc": "0x500f0d30",
+      "instruction": "0xae410000",
+      "access": "write",
+      "owner": "optimized-header creation"
+    },
+    {
+      "pc": "0x500f0d70",
+      "instruction": "0x8e460000",
+      "access": "read",
+      "owner": "optimized-header creation"
+    },
+    {
+      "pc": "0x500f0d88",
+      "instruction": "0xae460000",
+      "access": "write",
+      "owner": "optimized-header creation"
+    },
+    {
+      "pc": "0x500f1554",
+      "instruction": "0x8e050000",
+      "access": "read",
+      "owner": "optimized width update"
+    },
+    {
+      "pc": "0x500f1560",
+      "instruction": "0xae050000",
+      "access": "write",
+      "owner": "optimized width update"
+    },
+    {
+      "pc": "0x500f15b0",
+      "instruction": "0x8e050000",
+      "access": "read",
+      "owner": "optimized width update"
+    },
+    {
+      "pc": "0x500f1654",
+      "instruction": "0xae010000",
+      "access": "write",
+      "owner": "optimized width update"
+    },
+    {
+      "pc": "0x500f16b8",
+      "instruction": "0x8e020000",
+      "access": "read",
+      "owner": "optimized width update"
+    },
+    {
+      "pc": "0x500f177c",
+      "instruction": "0x8e070000",
+      "access": "read",
+      "owner": "optimized width update"
+    },
+    {
+      "pc": "0x500f1ba4",
+      "instruction": "0x8ee50000",
+      "access": "header",
+      "owner": "string update dispatch"
+    },
+    {
+      "pc": "0x500f1cc0",
+      "instruction": "0x8ee40000",
+      "access": "header",
+      "owner": "string update nonoptimized header"
+    }
+  ]
+}
