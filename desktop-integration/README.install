@@ -80,3 +80,29 @@ Updating
 Rebuild the runners, then run the script again.  Files listed in the manifest
 are updated in place; new files are added.  A CONFLICT line means a host file
 with that name exists and differs: decide by hand, nothing is overwritten.
+
+Installed session support
+-------------------------
+
+After installing native runners, install their runtime support with:
+
+    sudo desktop-integration/install-session-support.sh --apply
+
+This copies the original guest files to /usr/lib/irix-recomp/guest, the
+native runtime libraries to /usr/lib/irix-recomp, and the generic runner to
+/usr/libexec/irix-guest-exec. It installs the session/greeter entry points
+and configures xdm to use the installed native runners. It reloads service
+configuration but never restarts xdm or the live desktop.
+
+The installed session disables the automatic build-root fallback. Its
+children load native support libraries from /usr/lib/irix-recomp through
+the session environment. Development scripts in the build tree retain
+their own build defaults; they must be selected explicitly.
+
+The native namespace at /usr/lib/irix-recomp/native links application paths
+to their installed files under /usr. Translated ELF64 libXt.so and the other
+names reserved by Arch's ELF32 libraries live privately in that namespace;
+the host's library symlinks are preserved. The support installer also
+installs the generated core images and relocates existing ELF path strings
+to installed locations without changing code or ELF offsets. Original
+inodes and a hash report are retained under /var/backups/irix-session-relocation.

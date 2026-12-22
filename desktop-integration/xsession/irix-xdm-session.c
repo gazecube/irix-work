@@ -31,10 +31,20 @@ int main(int argc, char **argv)
     const char *s = getenv("IRIX_SESSION");
     (void)argc; (void)argv;
     user_runtime_env();
-    if (!s || !*s)
-        s = access("/usr/bin/irix-session", R_OK) == 0
-            ? "/usr/bin/irix-session"
-            : "/home/nekron/Projects/irix-work/build-irix-re/recomp/quick/irix-session";
+    if (!s || !*s) {
+        s = "/usr/bin/irix-session";
+        /* Do not inherit development paths from an older running xdm. */
+        setenv("IRIX_RUNTIME_TREE", "/usr/lib/irix-recomp/guest", 1);
+        setenv("IRIX_RECOMP_ROOT", "/usr/lib/irix-recomp/native", 1);
+        setenv("IRIX_RECOMP_FALLBACK_ROOT", "/", 1);
+        setenv("IRIX_GUEST_EXEC_RUNNER", "/usr/libexec/irix-guest-exec", 1);
+        setenv("IRIX_CORE_IMAGE_DIR", "/usr/lib/irix-recomp/core-image", 1);
+        setenv("LD_LIBRARY_PATH", "/usr/lib/irix-recomp", 1);
+    }
+    if (access(s, R_OK) != 0) {
+        perror(s);
+        return 127;
+    }
     execl("/bin/sh", "sh", s, (char *)0);
     perror("irix-xdm-session: exec");
     return 127;
