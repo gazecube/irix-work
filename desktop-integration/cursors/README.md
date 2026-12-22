@@ -12,10 +12,13 @@ pointer, wait, ...) to the nearest shape.  The real X shape names are never repl
 aliases.  Measured on 2026-11-03: the Xsgi font and X.org's built-in cursor font have identical
 glyphs for all the shapes compared.
 
-`~/.xinitrc` selects it for the IRIX session (XCURSOR_THEME=x-red and ~/.icons/default
-inheriting x-red); the Mex session keeps the mex theme.  IRIX programs run through the
-runtime create core cursors themselves (IrixX11BridgeExtra.c bridge_XCreateFontCursor), so
-they are unaffected.
+make builds the theme and make install puts it at /usr/share/icons/x-red.  Who reads what, measured on 2026-12-22:
+
+- GTK 3, Chromium, Firefox: ~/.icons/default/index.theme with Inherits=x-red, and XCURSOR_THEME=x-red (~/.xinitrc)
+- Qt 6: only the X resource Xcursor.theme (set by sgi-session); it ignores XCURSOR_THEME
+- native IRIX programs: none of this.  They use core cursors, and there is no 32-bit libXcursor to replace them
+
+The old session (irix-old) must not get the theme: the old runners put it into the IRIX programs' pointers.
 
 Testing note: a shell started from a session inherits that session's XCURSOR_THEME.  Run
 cursor tests with `env -u XCURSOR_THEME -u XCURSOR_PATH ...` or the result is the session's

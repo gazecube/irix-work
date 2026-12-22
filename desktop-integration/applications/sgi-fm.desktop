@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=File Manager
+GenericName=File Manager
+Comment=SGI's fm
+Exec=/usr/sbin/fm %f
+Terminal=false
+MimeType=inode/directory;
+Categories=System;FileTools;FileManager;
+StartupNotify=false

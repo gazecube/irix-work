@@ -411,6 +411,10 @@ def from_source():
             print('from source:', n, flush=True)
             must(cmd + ['-o', BIN / (n + '.new')] + src + ln.get(n, []))
             (BIN / (n + '.new')).rename(BIN / n)
+    font, theme = TREE / 'usr/lib/X11/fonts/misc/cursor.pcf', BUILD / 'x-red'
+    if font.exists() and newer(theme / 'index.theme', di / 'cursors/mkxcursors-pcf.py'):
+        print('from the cursor font: the x-red pointer theme', flush=True)
+        must(['python3', di / 'cursors/mkxcursors-pcf.py', font, theme])
     if newer(BIN / 'bsh', REPO / 'userland/bsh'):
         print('from source: bsh', flush=True)
         w = WORK / 'bsh'

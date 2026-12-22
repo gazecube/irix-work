@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=nedit
+GenericName=Text Editor
+Comment=The text editor of the IRIX desktop
+Exec=/usr/sbin/nedit %F
+Terminal=false
+MimeType=text/plain;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-python;text/x-shellscript;application/x-shellscript;text/x-makefile;text/x-log;text/markdown;text/x-patch;text/css;text/csv;
+Categories=Utility;TextEditor;
+StartupNotify=false

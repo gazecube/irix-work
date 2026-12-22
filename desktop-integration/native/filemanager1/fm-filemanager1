@@ -1,0 +1,56 @@
+#!/usr/bin/python3
+"""fm-filemanager1 : fm answers to org.freedesktop.FileManager1.
+
+Modern programs do not start a file manager to show a file ("Show in folder"): they ask this D-Bus name.  D-Bus starts this
+program when somebody asks, it opens the folder in fm, and it goes away again when nothing more comes for a while."""
+import os
+import subprocess
+import sys
+
+from gi.repository import Gio, GLib
+
+FM = '/usr/sbin/fm'
+IDLE = 20                                                   # seconds
+XML = '''<node><interface name="org.freedesktop.FileManager1">
+<method name="ShowFolders"><arg type="as" name="URIs" direction="in"/><arg type="s" name="StartupId" direction="in"/></method>
+<method name="ShowItems"><arg type="as" name="URIs" direction="in"/><arg type="s" name="StartupId" direction="in"/></method>
+<method name="ShowItemProperties"><arg type="as" name="URIs" direction="in"/><arg type="s" name="StartupId" direction="in"/></method>
+</interface></node>'''
+loop = GLib.MainLoop()
+timer = 0
+
+
+def later():
+    global timer
+    if timer:
+        GLib.source_remove(timer)
+    timer = GLib.timeout_add_seconds(IDLE, loop.quit)
+
+
+def folders(method, uris):
+    """The folders to open, each once: the ones named, or the ones the files are in."""
+    out = []
+    for u in uris:
+        p = Gio.File.new_for_uri(u).get_path() if ':' in u else os.path.abspath(u)
+        if not p:
+            continue
+        d = p if method == 'ShowFolders' and os.path.isdir(p) else os.path.dirname(p.rstrip('/')) or '/'
+        if os.path.isdir(d) and d not in out:
+            out.append(d)
+    return out
+
+
+def call(bus, sender, path, interface, method, params, answer):
+    for d in folders(method, params.unpack()[0]):
+        subprocess.Popen([FM, d], stdin=subprocess.DEVNULL, start_new_session=True)
+    answer.return_value(None)
+    later()
+
+
+def acquired(bus, name):
+    bus.register_object('/org/freedesktop/FileManager1', Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0], call, None, None)
+
+
+Gio.bus_own_name(Gio.BusType.SESSION, 'org.freedesktop.FileManager1', Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT, acquired, None, lambda *a: sys.exit(1))
+later()
+loop.run()
