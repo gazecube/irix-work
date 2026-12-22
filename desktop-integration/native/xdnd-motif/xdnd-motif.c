@@ -48,7 +48,8 @@ static struct {
     Atom sel;
     int order, big, x, y, entered, accepts, first;
     Time time;
-    double left, dropped;                              /* waiting: for the drop behind a leave, for the program's answer */
+    double left, dropped, early;                       /* waiting: for the drop behind a leave, for the program to be done with it,
+                                                          for its first word when the drop was faster */
     int answered;
 } d;
 static char *uris, *plain;
@@ -188,6 +189,7 @@ static void enter(void)
     XSetSelectionOwner(dpy, A[SELECTION], me, d.time);
     xdnd(ENTER, (long)d.c->version << 24, (long)A[URILIST], (long)A[PLAIN], (long)A[UTF8]);
     d.entered = 1;
+    d.answered = 0;
     say("enter", d.c->target);
 }
 static void position(void) { if (d.entered) xdnd(POSITION, 0, (long)d.x << 16 | (d.y & 0xffff), (long)d.time, (long)A[COPY]); }
@@ -239,6 +241,13 @@ static void finish(int ok)
     d.entered = d.accepts = 0;
     d.dropped = 0;
 }
+static void drop(void)
+{
+    d.early = 0;
+    answer(M_DROP);
+    if (d.accepts) { say("drop", d.c->target); xdnd(DROP, 0, (long)d.time, 0, 0); d.dropped = now(); }
+    else { if (d.entered) xdnd(LEAVE, 0, 0, 0, 0); finish(0); }
+}
 static void motif(const XClientMessageEvent *m)
 {
     const char *b = m->data.b;
@@ -256,7 +265,7 @@ static void motif(const XClientMessageEvent *m)
         d.sel = get(b + 12, 4, d.big);
         for (k = 0; k < ncover; k++) if (cover[k].win == m->window) d.c = &cover[k];
         d.first = 1;
-        d.dropped = 0;
+        d.dropped = d.early = 0;
         if (d.c) enter();
         return;
     }
@@ -272,9 +281,8 @@ static void motif(const XClientMessageEvent *m)
         d.left = 0;
         d.x = (short)get(b + 8, 2, d.big); d.y = (short)get(b + 10, 2, d.big);
         d.sel = get(b + 12, 4, d.big); d.src = get(b + 16, 4, d.big);
-        answer(M_DROP);
-        if (d.accepts) { say("drop", d.c->target); xdnd(DROP, 0, (long)d.time, 0, 0); d.dropped = now(); }
-        else { if (d.entered) xdnd(LEAVE, 0, 0, 0, 0); finish(0); }
+        if (d.entered && !d.answered) { position(); d.early = now(); }
+        else drop();
     }
 }
 
@@ -359,7 +367,7 @@ static void drag_state(void)
 {
     int use = in_use();
     if (use && !dragging && button_down()) { dragging = 1; released = 0; cover_all(); }
-    else if (!use && dragging && !d.dropped) { dragging = 0; leave(); uncover(); }
+    else if (!use && dragging && !d.dropped && !d.early) { dragging = 0; leave(); uncover(); }
 }
 static void find_motif_window(void)
 {
@@ -404,15 +412,18 @@ int main(int argc, char **argv)
             else if (e.type == ClientMessage && e.xclient.message_type == A[MESSAGE]) motif(&e.xclient);
             else if (e.type == ClientMessage && e.xclient.message_type == A[STATUS] && d.c && (Window)e.xclient.data.l[0] == d.c->target) {
                 int ok = e.xclient.data.l[1] & 1;
+                d.answered = 1;
+                if (d.early) { d.accepts = ok; drop(); continue; }
                 if (ok != d.accepts && !d.dropped) { d.accepts = ok; say(ok ? "accepts" : "does not accept", d.c->target); answer(M_MOTION); }
             } else if (e.type == ClientMessage && e.xclient.message_type == A[FINISHED] && d.dropped) finish(d.c->version < 5 || (e.xclient.data.l[1] & 1));
         }
         if (d.left && now() - d.left > .15) leave();
+        if (d.early && now() - d.early > .7) drop();           /* it does not answer: refused */
         if (d.dropped && now() - d.dropped > 3) finish(1);     /* it took the drop and never said so */
         if (dragging) {                                        /* the covers must never outlive the drag */
             if (button_down()) released = 0;
             else if (!released) released = now();
-            if (released && now() - released > 1 && !d.dropped) { dragging = 0; leave(); uncover(); }
+            if (released && now() - released > 1 && !d.dropped && !d.early) { dragging = 0; leave(); uncover(); }
             else drag_state();
         }
         FD_ZERO(&r);
