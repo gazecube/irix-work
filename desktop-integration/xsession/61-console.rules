@@ -1,0 +1,2 @@
+# SGI's xdm gives the console to whoever logs in (GiveConsole); Xsession.dt writes to it.  Members of "video" may, here.
+KERNEL=="console", GROUP="video", MODE="0620"
