@@ -1,0 +1,9 @@
+irix-work
+Copyright 2026 Gary Zipperer
+
+Licensed under the Apache License, Version 2.0 (see LICENSE). Files that belong to others are exempt (see LICENSING.md).
+
+The methods in this work are published so that they stay free for everyone: turning finished big-endian MIPS programs and
+shared libraries into native little-endian ones that use the host's own pointers, memory and libraries, with a map in memory
+that remembers how each piece of it was written. Please do not seek patents on them. The guide in
+irix-re/recomp/tools/README.md and the dated history of this repository describe them.

@@ -12,7 +12,7 @@ translated to C once, compiled for i386, and then run like anything else.
 >
 > - No new features and no fixes go into it.
 > - It stays in the repository only until nothing needs it any more, and will then be removed.
-> - What still needs it: programs in the older O32 format and IRIS GL programs.
+> - What still needs it: programs in the older O32 format.
 > - Its replacement is described below, and is what `make` builds.
 >
 > Which files belong to it: see [Old and new](#old-and-new).
@@ -78,7 +78,7 @@ It needs a writable `/dev/console`: the installed udev rule gives that to the gr
 Used daily: 4Dwm, Toolchest, fm with its icons and the desktop background, winterm (xwsh), the Icon Catalog, the
 desks overview, sounds, System Manager with its plug-ins, Process Manager, and the settings panels.
 
-Not yet: O32 programs (Printer Manager, Showcase, the help viewer), IRIS GL, Open Inventor, the video and media
+Not yet: O32 programs (Printer Manager, Showcase, the help viewer), Open Inventor, the video and media
 programs, Software Manager.
 
 The icons come from IRIX's own file type rules: a converted program carries the tag (`tag(1)`) of its original.
@@ -109,3 +109,8 @@ C library layer.
 ## Legal
 
 IRIX and its programs belong to their owners. The build takes them from your own copy of IRIX; it uses none from here.
+
+## License
+
+Copyright 2026 Gary Zipperer. Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Some files belong to others and
+are exempt: [LICENSING.md](LICENSING.md) lists them. Files of IRIX are not part of this repository.
