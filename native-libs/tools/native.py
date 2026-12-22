@@ -67,6 +67,8 @@ SPECIAL = {
     'libCsup.so': {'name': 'Csup', 'headers': [], 'lifted': []},
     # reads the tags of programs, of which there are now two kinds
     'libimdFtrDB.so': {'args': ['--replace', '_imdFtrGetElf32Tag=lift_elf_tag']},
+    # goes into the background with the first window: see lift_gl_fork
+    'libgl.so': {'rename': {'fork': 'lift_gl_fork'}},
     # wants to know which MIPS chip this is, and ends the program if it cannot find out; the inventory has only what is there
     'libfpe.so': {'rename': {'getinvent_r': 'lift_fpe_getinvent_r'}},
     # is the screen saver an N32 or an O32 program?

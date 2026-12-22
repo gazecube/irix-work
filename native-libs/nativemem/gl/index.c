@@ -20,17 +20,21 @@
 extern void *gl_real(const char *name);
 #define REAL(name) ({ static __typeof__(&name) f_; if (!f_) f_ = (__typeof__(&name))gl_real(#name); f_; })
 
-struct ci {                                 /* a colour index context */
-    struct ci *next;
-    GLXContext ctx;
-    GLXFBConfig config;
-    Display *d;
+struct shown {                              /* a window that a context has drawn in, and what is in it */
+    struct shown *next;
     Window win;
     GLXPbuffer buf;
     unsigned w, h;
     GC gc;
-    XVisualInfo vis;
     int dirty;
+};
+struct ci {                                 /* a colour index context; IRIS GL uses one for many windows, in turn */
+    struct ci *next;
+    GLXContext ctx;
+    GLXFBConfig config;
+    Display *d;
+    XVisualInfo vis;
+    struct shown *windows, *w;              /* w: the current one */
 };
 static struct ci *all, *cur;                /* cur: the current context, if it is one of ours */
 static float current_index = 1;
@@ -136,30 +140,52 @@ GLXContext glXCreateContext(Display *d, XVisualInfo *v, GLXContext share, Bool d
     return born(p->ctx);
 }
 
-static void drop_buffer(struct ci *p)
+static void drop_buffer(struct ci *p, struct shown *w)
 {
-    if (p->buf) REAL(glXDestroyPbuffer)(p->d, p->buf);
-    if (p->gc) XFreeGC(p->d, p->gc);
-    p->buf = 0;
-    p->gc = 0;
+    if (w->buf) REAL(glXDestroyPbuffer)(p->d, w->buf);
+    if (w->gc) XFreeGC(p->d, w->gc);
+    w->buf = 0;
+    w->gc = 0;
 }
 
 /* an off-screen buffer as large as the window; returns whether it is a new one */
 static int fit(struct ci *p)
 {
+    struct shown *s = p->w;
     Window root;
     int x, y;
     unsigned w = 0, h = 0, b, depth;
-    if (!XGetGeometry(p->d, p->win, &root, &x, &y, &w, &h, &b, &depth) || (p->buf && w == p->w && h == p->h)) return 0;
-    drop_buffer(p);
+    if (!XGetGeometry(p->d, s->win, &root, &x, &y, &w, &h, &b, &depth) || (s->buf && w == s->w && h == s->h)) return 0;
+    drop_buffer(p, s);
     {
         int size[] = { GLX_PBUFFER_WIDTH, (int)w, GLX_PBUFFER_HEIGHT, (int)h, GLX_PRESERVED_CONTENTS, True, None };
-        p->buf = REAL(glXCreatePbuffer)(p->d, p->config, size);
+        s->buf = REAL(glXCreatePbuffer)(p->d, p->config, size);
     }
-    p->gc = XCreateGC(p->d, p->win, 0, NULL);
-    p->w = w;
-    p->h = h;
+    s->gc = XCreateGC(p->d, s->win, 0, NULL);
+    s->w = w;
+    s->h = h;
     return 1;
+}
+
+static struct shown *window_of(struct ci *p, Window win)
+{
+    struct shown *s;
+    for (s = p->windows; s; s = s->next) if (s->win == win) return s;
+    if ((s = calloc(1, sizeof *s))) { s->win = win; s->next = p->windows; p->windows = s; }
+    return s;
+}
+
+/* A new buffer holds whatever was in the memory of the card.  A window starts empty; in the planes above, pixel 0 lets through what is
+ * below, and IRIS GL counts on that (it lays a window for popups over a whole panel). */
+static void empty(void)
+{
+    REAL(glPushAttrib)(GL_COLOR_BUFFER_BIT | GL_SCISSOR_BIT);
+    REAL(glDisable)(GL_SCISSOR_TEST);
+    REAL(glColorMask)(1, 1, 1, 1);
+    REAL(glDrawBuffer)(GL_FRONT_AND_BACK);
+    REAL(glClearColor)(0, 0, 0, 0);
+    REAL(glClear)(GL_COLOR_BUFFER_BIT);
+    REAL(glPopAttrib)();
 }
 
 Bool glXMakeCurrent(Display *d, GLXDrawable w, GLXContext c)
@@ -167,17 +193,19 @@ Bool glXMakeCurrent(Display *d, GLXDrawable w, GLXContext c)
     struct ci *p = c ? find(c) : NULL;
     static struct ci *started;
     Bool ok;
-    if (cur && cur != p && cur->dirty) glFlush();
+    int new;
+    if (cur && cur->w->dirty && (cur != p || cur->w->win != w)) glFlush();
     if (!p) {
         cur = NULL;
         if ((ok = REAL(glXMakeCurrent)(d, w, c))) first_use(c);
         return ok;
     }
-    if (p->win != w) { drop_buffer(p); p->win = w; }
-    fit(p);
-    ok = REAL(glXMakeContextCurrent)(d, p->buf, p->buf, c);
+    if (!(p->w = window_of(p, w))) return False;
+    new = fit(p);
+    ok = REAL(glXMakeContextCurrent)(d, p->w->buf, p->w->buf, c);
     cur = ok ? p : NULL;
     if (ok) first_use(c);
+    if (ok && new) empty();
     if (ok && started != p) {
         started = p;
         REAL(glDisable)(GL_DITHER);
@@ -193,19 +221,20 @@ void glXDestroyContext(Display *d, GLXContext c)
         if (p->ctx == c) {
             if (cur == p) cur = NULL;
             *q = p->next;
-            drop_buffer(p);
+            while (p->windows) { struct shown *w = p->windows; p->windows = w->next; drop_buffer(p, w); free(w); }
             free(p);
             break;
         }
     REAL(glXDestroyContext)(d, c);
 }
 
-GLXDrawable glXGetCurrentDrawable(void) { return cur ? cur->win : REAL(glXGetCurrentDrawable)(); }
+GLXDrawable glXGetCurrentDrawable(void) { return cur ? cur->w->win : REAL(glXGetCurrentDrawable)(); }
 
 /* ---- to the window ---- */
 static void show(void)
 {
-    struct ci *p = cur;
+    struct ci *c = cur;
+    struct shown *p = c->w;
     GLint read, pack, align, row, sr, sp;
     unsigned char *a, *b, *t;
     unsigned y, line = (p->w + 3) & ~3u;
@@ -235,9 +264,9 @@ static void show(void)
         memcpy(a + y * line, b, line);
         memcpy(b, t, line);
     }
-    if ((i = XCreateImage(p->d, p->vis.visual, 8, ZPixmap, 0, (char *)a, p->w, p->h, 32, line))) {
-        XPutImage(p->d, p->win, p->gc, i, 0, 0, 0, 0, p->w, p->h);
-        XFlush(p->d);
+    if ((i = XCreateImage(c->d, c->vis.visual, 8, ZPixmap, 0, (char *)a, p->w, p->h, 32, line))) {
+        XPutImage(c->d, p->win, p->gc, i, 0, 0, 0, 0, p->w, p->h);
+        XFlush(c->d);
         i->data = NULL;
         XDestroyImage(i);
     }
@@ -247,16 +276,19 @@ static void show(void)
 
 void glXSwapBuffers(Display *d, GLXDrawable w)
 {
-    if (!cur || w != cur->win) { REAL(glXSwapBuffers)(d, w); return; }
-    REAL(glXSwapBuffers)(d, cur->buf);
+    if (!cur || w != cur->w->win) { REAL(glXSwapBuffers)(d, w); return; }
+    REAL(glXSwapBuffers)(d, cur->w->buf);
     show();
 }
-void glFlush(void) { REAL(glFlush)(); if (cur && cur->dirty) show(); }
-void glFinish(void) { REAL(glFinish)(); if (cur && cur->dirty) show(); }
+void glFlush(void) { REAL(glFlush)(); if (cur && cur->w->dirty) show(); }
+void glFinish(void) { REAL(glFinish)(); if (cur && cur->w->dirty) show(); }
 
 void glViewport(GLint x, GLint y, GLsizei w, GLsizei h)         /* a program calls it after its window changed size */
 {
-    if (cur && fit(cur)) REAL(glXMakeContextCurrent)(cur->d, cur->buf, cur->buf, cur->ctx);
+    if (cur && fit(cur)) {
+        REAL(glXMakeContextCurrent)(cur->d, cur->w->buf, cur->w->buf, cur->ctx);
+        empty();
+    }
     REAL(glViewport)(x, y, w, h);
 }
 
@@ -278,23 +310,23 @@ void glIndexsv(const GLshort *i) { indexed(*i & 255); }
 void glClearIndex(GLfloat i) { if (cur) REAL(glClearColor)(i / 255, 0, 0, 1); else REAL(glClearIndex)(i); }
 void glIndexMask(GLuint m) { if (cur) REAL(glColorMask)((m & 255) != 0, 0, 0, 0); else REAL(glIndexMask)(m); }
 
-void glBegin(GLenum m) { if (cur) cur->dirty = 1; REAL(glBegin)(m); }
-void glClear(GLbitfield m) { if (cur) cur->dirty = 1; REAL(glClear)(m); }
-void glRectf(GLfloat a, GLfloat b, GLfloat c, GLfloat d) { if (cur) cur->dirty = 1; REAL(glRectf)(a, b, c, d); }
-void glRecti(GLint a, GLint b, GLint c, GLint d) { if (cur) cur->dirty = 1; REAL(glRecti)(a, b, c, d); }
-void glRects(GLshort a, GLshort b, GLshort c, GLshort d) { if (cur) cur->dirty = 1; REAL(glRects)(a, b, c, d); }
-void glCallList(GLuint l) { if (cur) cur->dirty = 1; REAL(glCallList)(l); }
-void glCallLists(GLsizei n, GLenum t, const GLvoid *l) { if (cur) cur->dirty = 1; REAL(glCallLists)(n, t, l); }
-void glCopyPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum t) { if (cur) cur->dirty = 1; REAL(glCopyPixels)(x, y, w, h, t); }
+void glBegin(GLenum m) { if (cur) cur->w->dirty = 1; REAL(glBegin)(m); }
+void glClear(GLbitfield m) { if (cur) cur->w->dirty = 1; REAL(glClear)(m); }
+void glRectf(GLfloat a, GLfloat b, GLfloat c, GLfloat d) { if (cur) cur->w->dirty = 1; REAL(glRectf)(a, b, c, d); }
+void glRecti(GLint a, GLint b, GLint c, GLint d) { if (cur) cur->w->dirty = 1; REAL(glRecti)(a, b, c, d); }
+void glRects(GLshort a, GLshort b, GLshort c, GLshort d) { if (cur) cur->w->dirty = 1; REAL(glRects)(a, b, c, d); }
+void glCallList(GLuint l) { if (cur) cur->w->dirty = 1; REAL(glCallList)(l); }
+void glCallLists(GLsizei n, GLenum t, const GLvoid *l) { if (cur) cur->w->dirty = 1; REAL(glCallLists)(n, t, l); }
+void glCopyPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum t) { if (cur) cur->w->dirty = 1; REAL(glCopyPixels)(x, y, w, h, t); }
 void glBitmap(GLsizei w, GLsizei h, GLfloat x, GLfloat y, GLfloat mx, GLfloat my, const GLubyte *b)
 {
-    if (cur) cur->dirty = 1;
+    if (cur) cur->w->dirty = 1;
     REAL(glBitmap)(w, h, x, y, mx, my, b);
 }
 void glDrawPixels(GLsizei w, GLsizei h, GLenum f, GLenum t, const GLvoid *p)
 {
     if (cur) {
-        cur->dirty = 1;
+        cur->w->dirty = 1;
         if (f == GL_COLOR_INDEX) {
             if (t == GL_UNSIGNED_BYTE) f = GL_RED;              /* a byte is the red value as it is */
             else {                                              /* wider numbers: 255 of them are full red */

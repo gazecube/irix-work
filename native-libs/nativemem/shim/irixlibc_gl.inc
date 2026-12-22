@@ -90,3 +90,28 @@ V(glLoadMatrixf, GLfloat, 16) V(glLoadMatrixd, GLdouble, 16) V(glMultMatrixf, GL
 V1(glFogfv, GLfloat, 4) V1(glFogiv, GLint, 4) V1(glLightModelfv, GLfloat, 4) V1(glLightModeliv, GLint, 4) V1(glClipPlane, GLdouble, 4)
 V2(glLightfv, GLfloat, 4) V2(glLightiv, GLint, 4) V2(glMaterialfv, GLfloat, 4) V2(glMaterialiv, GLint, 4) V2(glTexEnvfv, GLfloat, 4) V2(glTexEnviv, GLint, 4)
 V2(glTexGenfv, GLfloat, 4) V2(glTexGeniv, GLint, 4) V2(glTexGendv, GLdouble, 4) V2(glTexParameterfv, GLfloat, 4) V2(glTexParameteriv, GLint, 4)
+
+/* ---- into the background ----
+ * winopen() of IRIS GL forks, and the parent ends: the program goes on in the background and the shell is free.  By then the
+ * host's OpenGL has threads of its own (r600: the one that sends commands to the card), and a forked child has none of them and
+ * waits for ever.  So the child starts the program again, with the resource that switches this step off (haven sets it, too).  It
+ * comes before the first window: what a program does until then, it does twice. */
+int lift_gl_fork(void)
+{
+    static char args[65536], res[8192];
+    char *argv[4096], *old = getenv("GLRES"), *a;
+    int n = 0, fd, r;
+    pid_t p = fork();
+    if (p) { if (p < 0) SETERR(); return (int)p; }
+    signal(SIGINT, SIG_IGN);                                    /* as IRIS GL does in the child */
+    signal(SIGQUIT, SIG_IGN);
+    snprintf(res, sizeof res, "*autoFork: false\n%s", old ? old : "");
+    setenv("GLRES", res, 1);
+    if ((fd = open("/proc/self/cmdline", O_RDONLY)) < 0 || (r = (int)read(fd, args, sizeof args - 1)) <= 0) _exit(127);
+    close(fd);
+    for (a = args; a < args + r && n < 4095; a += strlen(a) + 1) argv[n++] = a;
+    argv[n] = NULL;
+    if ((n = (int)readlink("/proc/self/exe", res, sizeof res - 1)) > 0) { res[n] = 0; execv(res, argv); }      /* by its name, for ps */
+    execv("/proc/self/exe", argv);
+    _exit(127);
+}
