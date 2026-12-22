@@ -10,11 +10,14 @@ After=ly@tty2.service
 
 [Service]
 Type=simple
-Environment=IRIX_RUNTIME_TREE=/home/nekron/Projects/irix-work/IRIX-TREE
-ExecStartPre=-/usr/bin/rm -f /home/nekron/Projects/irix-work/IRIX-TREE/var/X11/xdm/xdm-pid
-ExecStart=/home/nekron/Projects/irix-work/build-irix-re/recomp/root/usr/bin/X11/xdm -nodaemon -config /var/X11/xdm/xdm-config.real
+Environment=IRIX_RUNTIME_TREE=/usr/lib/irix-recomp/guest
+Environment=IRIX_RECOMP_ROOT=/usr/lib/irix-recomp/native IRIX_RECOMP_FALLBACK_ROOT=/
+Environment=IRIX_GUEST_EXEC_RUNNER=/usr/libexec/irix-guest-exec
+Environment=LD_LIBRARY_PATH=/usr/lib/irix-recomp
+ExecStartPre=-/usr/bin/rm -f /var/X11/xdm/xdm-pid
+ExecStart=/usr/bin/X11/xdm -nodaemon -config /var/X11/xdm/xdm-config.real
 # Never restart on failure: every start brings up Xorg and switches the VT,
-# so a crash loop would take over the console.
+# so a crash loop could take over the console.
 Restart=no
 StandardOutput=journal
 StandardError=journal

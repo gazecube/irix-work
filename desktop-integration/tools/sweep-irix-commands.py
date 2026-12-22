@@ -8,6 +8,7 @@ RUNNER = os.path.join(RECOMP, 'irix-guest-exec')
 DISPLAY = sys.argv[1] if len(sys.argv) > 1 else ':134'
 OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(REPO, 'build-irix-re', 'sweep-results.tsv')
 TIMEOUT = float(os.environ.get('SWEEP_TIMEOUT', '6'))
+SWEEP_HOME = os.environ.get('SWEEP_HOME', '/tmp/sweep-home')
 DIRS = ['sbin', 'usr/sbin', 'usr/bin', 'usr/bin/X11', 'usr/demos/bin', 'usr/gfx', 'usr/Cadmin/bin', 'usr/sysadm/bin']
 DENY = set('''killall kill init telinit shutdown reboot halt fuser rm mv dd mkfs mkfs_efs mkfs_xfs fx restore su passwd
 chown chmod chgrp swap umount mount sync uadmin sulogin getty login nvram nvlog flashinst dvhtool diskpatch fsck clri
@@ -39,11 +40,11 @@ def run_one(guest_path, name):
     env = dict(os.environ)
     env.update(DISPLAY=DISPLAY, IRIX_GUEST_DISPLAY='unix/' + DISPLAY, IRIX_RECOMP_ROOT=os.path.join(RECOMP, 'root'),
                IRIX_RUNTIME_TREE=TREE, IRIX_EXEC_BACKEND='static', IRIX_GUEST_EXEC_RUNNER=RUNNER,
-               IRIX_GUEST_EXEC_PATH='/' + guest_path, HOME='/tmp/sweep-home', TERM='xterm',
+               IRIX_GUEST_EXEC_PATH='/' + guest_path, HOME=SWEEP_HOME, TERM='xterm',
                PATH='/usr/sbin:/usr/bsd:/sbin:/usr/bin:/usr/bin/X11')
     t0 = time.time()
     p = subprocess.Popen([RUNNER, name], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, start_new_session=True, cwd='/tmp/sweep-home')
+                         stderr=subprocess.STDOUT, start_new_session=True, cwd=SWEEP_HOME)
     try:
         out, _ = p.communicate(timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -67,7 +68,7 @@ def run_one(guest_path, name):
 
 
 def main():
-    os.makedirs('/tmp/sweep-home', exist_ok=True)
+    os.makedirs(SWEEP_HOME, exist_ok=True)
     items = []
     for d in DIRS:
         full = os.path.join(TREE, d)

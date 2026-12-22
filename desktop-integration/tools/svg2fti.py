@@ -436,7 +436,8 @@ def gradient_colors(root):
 
 
 class Conv:
-    def __init__(self, colors, steps, warn):
+    def __init__(self, colors, steps, warn, hairline=2.0):
+        self.hairline = hairline  # strokes thinner than this (icon units) stay 1-pixel lines
         self.grad = {}
         self.vbmax = 100.0
         self.colors = colors
@@ -467,10 +468,19 @@ class Conv:
         if hexv in self.names:
             return self.names[hexv]
         r, g, b = (int(hexv[i:i + 2], 16) for i in (1, 3, 5))
+        # A tinted dark colour (a dark green, say) is nearest a plain grey in
+        # RGB distance; keep its hue by only considering colours whose
+        # strongest channel matches (chroma of 8 or more counts as tinted).
+        tinted = max(r, g, b) - min(r, g, b) >= 8
+        dom = max(range(3), key=lambda i: (r, g, b)[i])
         best = None
         for n in range(2, 256):
             lo, hi = nibble_rgb(n & 15), nibble_rgb(n >> 4)
             avg = [(x + y) / 2.0 for x, y in zip(lo, hi)]
+            if tinted and max(range(3), key=lambda i: avg[i]) != dom:
+                continue
+            if tinted and sorted(avg)[2] == sorted(avg)[1]:
+                continue
             err = math.sqrt(sum((a - c) ** 2 for a, c in zip(avg, (r, g, b))))
             cost = err + (8.0 if lo != hi else 0.0)   # prefer undithered
             if best is None or cost < best[0]:
@@ -550,7 +560,7 @@ class Conv:
                 pts, closed = pts[:-1], True
             fixed.append((pts, closed))
         subs = fixed
-        thick = stroke and sw > 0.02 * self.vbmax
+        thick = stroke and sw * 100.0 / self.vbmax > self.hairline
         if fill and (not stroke or thick):
             filled = merge_holes(subs)
         else:
@@ -624,6 +634,12 @@ def main():
     ap.add_argument("fti", nargs="?")
     ap.add_argument("--steps", type=int, default=12,
                     help="segments per curve or per circle quadrant (default 12)")
+    ap.add_argument("--hairline", type=float, default=2.0,
+                    help="strokes thinner than this many icon units (of 100) "
+                         "stay 1-pixel lines at every zoom; thicker ones "
+                         "become polygons that scale with the icon "
+                         "(default 2.0; try 0.2 for thin outlines that grow "
+                         "with zoom)")
     ap.add_argument("--color", action="append", default=[],
                     help="name=#rrggbb: fills of this colour become color(name)")
     a = ap.parse_args()
@@ -639,7 +655,7 @@ def main():
             sys.stderr.write("svg2fti: %s\n" % msg)
 
     root = ET.parse(a.svg).getroot()
-    text = Conv(colors, a.steps, warn).emit(root)
+    text = Conv(colors, a.steps, warn, a.hairline).emit(root)
     if a.fti:
         open(a.fti, "w").write(text)
     else:

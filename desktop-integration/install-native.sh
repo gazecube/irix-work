@@ -20,6 +20,8 @@ OPTIONS
   --src dir       Tree to install. The default is
                   build-irix-re/recomp/root in this repository.
   --dest dir      Root to install into. The default is /.
+  --only path     Install only this guest path (repeatable). Preserve other
+                  entries in the existing manifest.
   --manifest file List of installed guest paths. The default is
                   usr/lib/irix-recomp.manifest below --dest.
   -h, --help      Print this message.
@@ -34,9 +36,20 @@ SRC="$repo/build-irix-re/recomp/root"
 DEST=/
 MANIFEST=usr/lib/irix-recomp.manifest
 APPLY=0
+declare -a ONLY=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --apply) APPLY=1 ;;
+        --only)
+            [ $# -ge 2 ] || { echo "--only requires a guest path" >&2; exit 2; }
+            case "$2" in
+                /*) ;;
+                *) echo "--only requires an absolute guest path" >&2; exit 2 ;;
+            esac
+            case "/$2/" in
+                */../*|*/./*) echo "--only does not accept dot components" >&2; exit 2 ;;
+            esac
+            ONLY+=("$2"); shift ;;
         --src) SRC="$2"; shift ;;
         --dest) DEST="$2"; shift ;;
         --manifest) MANIFEST="$2"; shift ;;
@@ -77,8 +90,26 @@ fi
 
 new=0; same=0; upd=0; conflict=0; skip=0; mapped=0
 declare -a installed
+# A partial install must retain ownership records for every untouched file.
+if [ "${#ONLY[@]}" -gt 0 ]; then
+    for rel in "${ONLY[@]}"; do
+        [ -f "$SRC$rel" ] || [ -L "$SRC$rel" ] || {
+            echo "no source file for --only $rel" >&2; exit 1;
+        }
+    done
+    for rel in "${!ours[@]}"; do installed+=("$rel"); done
+fi
+selected() {
+    local p="$1" candidate
+    [ "${#ONLY[@]}" -eq 0 ] && return 0
+    for candidate in "${ONLY[@]}"; do
+        [ "$p" = "$candidate" ] && return 0
+    done
+    return 1
+}
 while IFS= read -r -d '' f; do
     rel="/${f#"$SRC"/}"
+    selected "$rel" || continue
     if excluded "$rel"; then skip=$((skip+1)); continue; fi
     pdir="$(dirname "$rel")"
     rdir="$(realpath -m -- "$DEST$pdir")"

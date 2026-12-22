@@ -1,20 +1,31 @@
 #!/bin/sh
 # loginProgram for the original IRIX xdm: run the recompiled Clogin greeter.
-# xdm starts this through the host shell (its system() is not tree-relative),
-# so it cannot be the stock /var/X11/xdm/Xlogin script, which names guest
-# paths.  It does what that script ends in: `clogin -f $DISPLAY`.
-here="$(cd "$(dirname "$0")" && pwd)"
-R="${IRIX_WORK:-$(cd "$here/../.." && pwd)}"
-BUILD="${IRIX_BUILD:-build-irix-re}"
+# xdm starts this through the host shell. Use the installed Clogin runner.
 # xdm runs the login program as `<program> -g` with DISPLAY in the environment;
 # the stock Xlogin ends in `clogin -f $1`, i.e. clogin -f -g.
 d="$DISPLAY"
+# Set each screen's root before Clogin maps its windows. Xstartup runs only
+# after authentication, which leaves the greeter on the server's black root.
+# SGILightBlue in the original IRIX rgb.txt is RGB 125,158,192.
+display_base="$d"
+case "${d##*:}" in *.*) display_base="${d%.*}" ;; esac
+screen=0
+while [ "$screen" -lt 8 ]; do
+    /usr/bin/xsetroot -display "$display_base.$screen" -solid '#7d9ec0' 2>/dev/null || break
+    screen=$((screen + 1))
+done
 export IRIX_GUEST_DISPLAY="$d"
-export IRIX_RUNTIME_TREE="${IRIX_RUNTIME_TREE:-$R/IRIX-TREE}"
+# Use separate explicit development overrides so an older running xdm cannot
+# silently pass its build-tree defaults into the installed greeter.
+export IRIX_RUNTIME_TREE="${IRIX_XDM_RUNTIME_TREE:-/usr/lib/irix-recomp/guest}"
+export IRIX_RECOMP_ROOT="${IRIX_XDM_RECOMP_ROOT:-/usr/lib/irix-recomp/native}"
+export IRIX_RECOMP_FALLBACK_ROOT="${IRIX_XDM_FALLBACK_ROOT:-/}"
+export IRIX_GUEST_EXEC_RUNNER="${IRIX_XDM_GUEST_EXEC_RUNNER:-/usr/libexec/irix-guest-exec}"
+export LD_LIBRARY_PATH=/usr/lib/irix-recomp
 if [ -n "$IRIX_XDM_LOGIN_LOG" ]; then
     # Debug: keep what the greeter tells xdm (username, environment).
-    "$R/$BUILD/recomp/root/usr/Cadmin/bin/clogin" -f "$@" \
+    /usr/Cadmin/bin/clogin -f "$@" \
         2>>"$IRIX_XDM_LOGIN_LOG.err" | tee -a "$IRIX_XDM_LOGIN_LOG"
     exit 0
 fi
-exec "$R/$BUILD/recomp/root/usr/Cadmin/bin/clogin" -f "$@"
+exec /usr/Cadmin/bin/clogin -f "$@"
