@@ -1,0 +1,150 @@
+--- a/defs.h	2026-09-17 16:35:59.049448271 -0700
++++ b/defs.h	2026-12-22 03:38:34.726199617 -0700
+@@ -249,7 +249,7 @@
+ 
+ /*From name.c*/
+ extern unsigned char *make();
+-extern unsigned char **setenv();
++extern unsigned char **sh_setenv();
+ extern struct namnod *lookup();
+ extern struct namnod *findnam();
+ extern int readvar();
+--- a/fault.c	2026-09-17 16:35:59.050448289 -0700
++++ b/fault.c	2026-12-22 03:40:52.456210748 -0700
+@@ -96,73 +96,12 @@
+ };
+ 
+ static void (* const(
+-sigval[]))() = 
++sigval[MAXTRAP]))() =          /* by name: the numbers are IRIX's in the original */
+ {
+-	0,
+-	done, 	/* 1:  hangup */
+-	fault,	/* 2:  interrupt */
+-	fault,	/* 3:  quit */
+-	done,	/* 4:  illegal instr */
+-	done,	/* 5:  trace trap */
+-	done,	/* 6:  IOT */
+-	done,	/* 7:  EMT */
+-	done,	/* 8:  floating pt. exp */
+-	0,	/* 9:  kill */
+-	done, 	/* 10: bus error */
+-	fault,	/* 11: memory faults */
+-	done, 	/* 12: bad sys call */
+-	done,	/* 13: bad pipe call */
+-	done,	/* 14: alarm */
+-	fault,	/* 15: software termination */
+-	done,	/* 16: unassigned */
+-	done,	/* 17: unassigned */
+-	0,	/* 18: death of child */
+-	done,	/* 19: power fail */
+-	0,	/* 20: window size changes */
+-	done,	/* 21: urgent condition on IO channel */
+-	done,	/* 22: pollable event occurred or i/o possible signal */
+-	0,	/* 23: sendable stop signal not from tty */
+-	0,	/* 24: stop signal from tty */
+-	0,	/* 25: continue a stopped process */
+-	0,	/* 26: to readers pgrp upon background tty read */
+-	0,	/* 27: like TTIN for output if (tp->t_local&LTOSTOP) */
+-	done,	/* 28: virtual time alarm */
+-	done,	/* 29: profiling alarm */
+-	done,	/* 30: Cpu time limit exceeded */
+-	done,	/* 31: Filesize limit exceeded */
+-	0,	/* 32: not used in SVR4; needed for SIGPOLL/SIGIO in IRIX4 */
+-	0,   /* User defined signal 33 */
+-	0,   /* User defined signal 34 */
+-	0,   /* User defined signal 35 */
+-	0,   /* User defined signal 36 */
+-	0,   /* User defined signal 37 */
+-	0,   /* User defined signal 38 */
+-	0,   /* User defined signal 39 */
+-	0,   /* User defined signal 40 */
+-	0,   /* User defined signal 41 */
+-	0,   /* User defined signal 42 */
+-	0,   /* User defined signal 43 */
+-	0,   /* User defined signal 44 */
+-	0,   /* User defined signal 45 */
+-	0,   /* User defined signal 46 */
+-	0,   /* User defined signal 47 */
+-	0,   /* User defined signal 48 */
+-	0,   /* Real-time signal RTMIN */
+-	0,   /* Real-time signal RT2 */
+-	0,   /* Real-time signal RT3 */
+-	0,   /* Real-time signal RT4 */
+-	0,   /* Real-time signal RT5 */
+-	0,   /* Real-time signal RT6 */
+-	0,   /* Real-time signal RT7 */
+-	0,   /* Real-time signal RT8 */
+-	0,   /* Real-time signal RT9 */
+-	0,   /* Real-time signal RT10 */
+-	0,   /* Real-time signal RT11 */
+-	0,   /* Real-time signal RT12 */
+-	0,   /* Real-time signal RT13 */
+-	0,   /* Real-time signal RT14 */
+-	0,   /* Real-time signal RT15 */
+-	0    /* Real-time signal RTMAX */
++	[SIGHUP] = done, [SIGINT] = fault, [SIGQUIT] = fault, [SIGILL] = done, [SIGTRAP] = done, [SIGABRT] = done,
++	[SIGFPE] = done, [SIGBUS] = done, [SIGSEGV] = fault, [SIGSYS] = done, [SIGPIPE] = done, [SIGALRM] = done,
++	[SIGTERM] = fault, [SIGUSR1] = done, [SIGUSR2] = done, [SIGPWR] = done, [SIGPOLL] = done,
++	[SIGVTALRM] = done, [SIGPROF] = done, [SIGXCPU] = done, [SIGXFSZ] = done,
+ };
+ 
+ static int
+@@ -241,7 +180,7 @@
+ 	
+ 	switch (sig) {
+ 		case SIGSEGV:
+-			if (scp->sc_badvaddr == 0)
++			if (((siginfo_t *)code)->si_addr == 0)
+ 				exitsh(ERROR);
+ 			if (setbrk(brkincr) == (unsigned char *)-1)
+ 				error(0, nospace, nospaceid);
+@@ -284,7 +223,7 @@
+ 	
+ 	if (sig != 0) {
+ 		(void)sigemptyset(&act.sa_mask);
+-		act.sa_flags = 0;
++		act.sa_flags = SA_SIGINFO;
+ 		act.sa_handler = func;
+ 		(void)sigaction(sig, &act, &oact);
+ 		return (func != oact.sa_handler);
+@@ -314,7 +253,7 @@
+ 	sigprocmask(SIG_SETMASK, &set, &oset);
+ 
+ 	(void)sigemptyset(&act.sa_mask);
+-	act.sa_flags = 0;
++	act.sa_flags = SA_SIGINFO;
+ 	for (i = 1; i < MAXTRAP; i++) {
+ 		if (sigval[i] == 0)
+ 			continue;
+@@ -453,7 +392,7 @@
+ 	 */
+ 
+ 	(void)sigemptyset(&act.sa_mask);
+-	act.sa_flags = 0;
++	act.sa_flags = SA_SIGINFO;
+ 	act.sa_handler = fault;
+ 	(void)sigaction(SIGALRM, &act, &oact);
+ 
+--- a/name.c	2026-09-17 16:35:59.052448324 -0700
++++ b/name.c	2026-12-22 03:38:34.745078057 -0700
+@@ -684,7 +684,7 @@
+ }
+ 
+ unsigned char **
+-setenv()
++sh_setenv()
+ {
+ 	register unsigned char	**er;
+ 
+--- a/service.c	2026-09-17 16:35:59.068448609 -0700
++++ b/service.c	2026-12-22 03:38:34.745855782 -0700
+@@ -231,7 +231,7 @@
+ 		xecmsg = notfound;
+ 		xecmsgid = notfoundid;
+ 		path = getpath(*t);
+-		xecenv = setenv();
++		xecenv = sh_setenv();
+ 
+ #if sgi
+ 		suidscript = 0;
