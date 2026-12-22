@@ -27,6 +27,10 @@ ew=
 if [ -x /usr/local/bin/ewmhd ]; then
 	for s in `/usr/bin/X11/xlistscrns`; do DISPLAY=$s /usr/local/bin/ewmhd & ew="$ew $!"; done
 fi
+# drag and drop from SGI's programs into modern ones
+if [ -x /usr/local/bin/xdnd-motif ]; then
+	for s in `/usr/bin/X11/xlistscrns`; do DISPLAY=$s /usr/local/bin/xdnd-motif & ew="$ew $!"; done
+fi
 while up; do sleep 1; done
 echo "`date`: logged out"
 for p in $ew; do kill $p 2>/dev/null; done
