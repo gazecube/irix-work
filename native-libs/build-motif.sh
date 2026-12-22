@@ -12,6 +12,8 @@ rm -rf "$OUT"; mkdir -p "$OUT/src" "$OUT/obj" "$OUT/inc/Xm"
 cp "$SRC"/*.c "$SRC"/*.h "$OUT/src/"
 cp "$here/patches/Xm/uw7_compat.h" "$OUT/src/"
 (cd "$OUT/src" && patch -s -p1 < "$here/patches/Xm/List.c.patch")
+# Xt R6+ headers already define XtTypedArg/XtTypedArgList (R5 has no such types)
+sed -i 's/^typedef struct _XtTypedArg {/#if XtSpecificationRelease < 6\ntypedef struct _XtTypedArg {/; s/^typedef struct _XtTypedArg\* XtTypedArgList;/typedef struct _XtTypedArg* XtTypedArgList;\n#endif/' "$OUT/src/VaSimpleP.h"
 for h in "$OUT"/src/*.h; do ln -sf "$h" "$OUT/inc/Xm/$(basename "$h")"; done
 FLAGS="$ARCH -c -w -std=gnu89 -fPIC -g -O1 -I$OUT/inc -I$XT/inc -I$OUT/src -DXmPATH_MODE_FULL=0 -DXmPATH_MODE_RELATIVE=1 -DFS_PathMode(w)=0"
 for f in "$OUT"/src/*.c; do
@@ -19,5 +21,5 @@ for f in "$OUT"/src/*.c; do
     [ "$b" = IconFile ] && extra="-include $OUT/src/uw7_compat.h"
     gcc $FLAGS $extra "$f" -o "$OUT/obj/$b.o"
 done
-gcc $ARCH -shared -o "$OUT/libXm.so.1" "$OUT"/obj/*.o -L/usr/lib32 -L"$XT" -l:libXt.so.6 -lXpm -lX11 -lSM -lICE
+gcc $ARCH -shared -Wl,-soname,libXm.so.1 -o "$OUT/libXm.so.1" "$OUT"/obj/*.o -L/usr/lib32 -L"$XT" -l:libXt.so.6 -lXpm -lX11 -lSM -lICE
 echo "built $OUT/libXm.so.1"
