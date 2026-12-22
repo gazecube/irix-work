@@ -1,3 +1,6 @@
+DEPRECATED (December 2026): this describes the installation of the old guest-memory runtime.
+The native desktop replaces it: see README.md at the top, then "make" and "make install".
+
 install-native.sh
 =================
 

@@ -1,8 +1,8 @@
 #!/bin/sh
 # build.sh WORKDIR : SGI's Bourne shell (/sbin/bsh) from the IRIX 6.5.7 source, for Linux, as WORKDIR/bsh.
-# The source is copied from ~/Projects/irix-657m-src and never kept here.
-S=/home/nekron/Projects/irix-657m-src/eoe
-H=/home/nekron/Projects/irix-work/userland
+# The source is copied from the IRIX source tree (IRIX_SOURCE) and never kept here.
+H=$(cd "$(dirname "$0")/.." && pwd)
+S=${IRIX_SOURCE:-$H/../irix-re/evidence/irix-657m-src}/eoe
 [ -n "$1" ] || { echo "usage: build.sh WORKDIR"; exit 2; }
 mkdir -p "$1" && cd "$1" || exit 1
 [ -e src ] && { echo "$1/src is in the way"; exit 1; }

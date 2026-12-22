@@ -1,5 +1,9 @@
 # Experimental desktop recompiler handoff
 
+> **DEPRECATED (December 2026).** This is part of the old guest-memory runtime. It gets no new features and no
+> fixes, and will be removed once nothing needs it any more. The native path replaces it: see the
+> [README at the top](../../README.md) and run `make` there.
+
 This file captures the exact state of the 2026-09-15/16 desktop bootstrap pass so the work can resume without reconstructing the temporary harness state.
 
 ## Pushed production/runtime pieces

@@ -62,3 +62,39 @@ int sigsend(int type, int id, int sig)                                  /* to on
 }
 void setkey(const char *k) { (void)k; errno = ENOSYS; SETERR(); }        /* DES of single blocks: not here, as in today's C libraries */
 void encrypt(char *b, int f) { (void)b; (void)f; errno = ENOSYS; SETERR(); }
+
+/* The last part of a path, a slash at its end not counted: "pages/Applications/" is Applications.  The host's basename says "" to
+ * that, and the Icon Catalog showed the directory above; its libgen has the function that IRIX has under another name. */
+extern char *__xpg_basename(char *);
+char *irix_basename(char *s) { return __xpg_basename(s); }
+
+/* The tag of a program (tag(1)), by which file type rules know it: "MATCH tag == 0x00001001" is jot.  IRIX keeps it in the section
+ * of type SHT_MIPS_REGINFO: register mask, 1 if there is a tag, the tag.  A converted program has the same section, contents and
+ * all (native.py puts it there), in a little-endian file.  Takes the place of _imdFtrGetElf32Tag(file, tag) of libimdFtrDB. */
+#include <elf.h>
+static uint32_t elf_n(const unsigned char *p, int n, int little)
+{
+    uint32_t v = 0;
+    int k;
+    for (k = 0; k < n; k++) v |= (uint32_t)p[k] << 8 * (little ? k : n - 1 - k);
+    return v;
+}
+int lift_elf_tag(uint64_t file, uint64_t tag, uint64_t u1, uint64_t u2)
+{
+    unsigned char h[52], s[40], r[24];
+    int fd = (int)file, little;
+    uint32_t off, n, size, k;
+    (void)u1; (void)u2;
+    if (pread(fd, h, sizeof h, 0) != sizeof h || memcmp(h, ELFMAG, SELFMAG) || h[EI_CLASS] != ELFCLASS32) return 0;
+    little = h[EI_DATA] == ELFDATA2LSB;
+    off = elf_n(h + 32, 4, little); size = elf_n(h + 46, 2, little); n = elf_n(h + 48, 2, little);
+    if (!off || size < sizeof s) return 0;
+    for (k = 0; k < n; k++) {
+        if (pread(fd, s, sizeof s, (off_t)off + (off_t)k * size) != sizeof s) return 0;
+        if (elf_n(s + 4, 4, little) != 0x70000006) continue;
+        if (pread(fd, r, sizeof r, (off_t)elf_n(s + 16, 4, little)) != sizeof r || !elf_n(r + 4, 4, 0)) return 0;
+        ST4((uintptr_t)tag, elf_n(r + 8, 4, 0), 0);
+        return 1;
+    }
+    return 0;
+}

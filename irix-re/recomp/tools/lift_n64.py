@@ -3,6 +3,7 @@
 
     lift_n64.py LIB.so OUTDIR [--name NAME] [--types FILE] [--like A=B] [--protos FILE] [--wrapped FILE]
                               [--lifted OTHER.so] [--hook FUNCTION=NATIVE]
+                              [--replace FUNCTION=NATIVE]
 
     --types    field layouts of the exported data (n64_types.py)
     --protos   prototypes of the imported functions (n64_protos.py): native functions get narrow results extended,
@@ -10,6 +11,7 @@
     --wrapped  names the libc layer provides itself; it looks after their arguments
     --lifted   another IRIX library that is lifted as well: its functions are lifted functions, not native ones
     --hook     call NATIVE(a0) on entry to the exported FUNCTION
+    --replace  the exported FUNCTION is int NATIVE(a0, a1, a2, a3), for the few that look into MIPS files or the like
 
 N64 is LP64 like x86_64, so the lifted code uses the machine's own pointers and struct layouts:
   * every register is a uint64_t local; 32-bit instructions sign-extend their result as on MIPS;
@@ -247,6 +249,7 @@ class Image:
         for idx in range(2, (self.got_hi - self.got_lo) // PW):
             self.rel.setdefault(self.got_lo + PW * idx, -1 - idx)
         self.class_recs = []                  # typed class records: (address, size, follow list)
+        self.replaced = {}                    # function address -> native function that takes its place
         self.hooks = {}                       # function address -> native function called on entry with a0
         self.nstk = {}                        # function address -> stack argument words it reads (N32 entry)
         self.lifted_names = set()             # functions of libraries given by --lifted
@@ -1262,6 +1265,8 @@ class Lifter:
         missing = [t for t in self.labels if ('L_%x:;' % t) not in text]
         if missing:
             raise Unsupported('branch into a delay slot or between instructions')
+        if self.addr in self.img.replaced:
+            return PROTO % self.name + '\n{\n    return (uint64_t)(int64_t)%s(a0, a1, a2, a3);\n}' % self.img.replaced[self.addr]
         return text
 
 
@@ -1474,6 +1479,9 @@ def main():
             if not hit or hit[0] not in img.fstart:
                 sys.exit('--hook: %s is not a function of this object' % fn)
             img.hooks[hit[0]] = native
+        if a == '--replace':                  # an absent function is no error: the option goes with the library, not its version
+            fn, native = args[i + 1].split('=')
+            img.replaced.update((x['value'], native) for x in img.elf.dynsyms if x['name'] == fn and x['shndx'] and x['value'] in img.fstart)
     if '--types' in args:
         print('typed records: %d' % img.load_types(args[args.index('--types') + 1], [args[i + 1] for i, a in enumerate(args) if a == '--like']))
     bodies, failed = [], []
@@ -1540,6 +1548,8 @@ def main():
             fl = ', '.join('{%d, %d, %d, %d, %s}' % (f['ptr'], f['count'], f['count_size'], f['elem_size'],
                                                       img.mark_table([x for x in f['fields'] if x[1] > 1])) for f in follow)
             rows.append((k, base, size, len(follow), fl))
+        for h in sorted(set(img.replaced.values())):
+            w.write('extern int %s(uint64_t, uint64_t, uint64_t, uint64_t);\n' % h)
         for h in sorted(set(img.hooks.values())):
             w.write('extern void %s(uint64_t);\n' % h)
         for key, nm in img.marks.items():

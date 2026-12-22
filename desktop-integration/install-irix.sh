@@ -19,6 +19,7 @@
 #   --tree DIR     IRIX runtime tree to copy (default <repo>/IRIX-TREE)
 #   --link         hard-link instead of copying (same filesystem only)
 #   --xsession     also install /usr/share/xsessions/irix-desktop.desktop
+echo "note: this installs the old guest-memory runtime, which is DEPRECATED; see README.md (make, make install)" >&2
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"

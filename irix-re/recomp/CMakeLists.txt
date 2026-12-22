@@ -1,3 +1,5 @@
+message(WARNING "This builds the old guest-memory runtime, which is DEPRECATED. The native desktop replaces it: run make at the top of the repository.")
+
 option(IRIX_ENABLE_UNICORN "Enable the optional Unicorn MIPS JIT backend" ON)
 if(IRIX_ENABLE_UNICORN)
     find_package(PkgConfig QUIET)

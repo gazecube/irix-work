@@ -45,5 +45,7 @@ int main(void)
         T((unsigned long)irix_gethostid() >> 24 != 0);
     }
     { extern int irix_access(const char *, int); T(!irix_access("/bin/sh", 16) && irix_access("/usr", 16) == -1 && irix_access("/etc/passwd", 16) == -1 && !irix_access("/etc/passwd", 4) && !irix_access("/usr", 0)); }
+    { extern char *irix_basename(char *); char x[] = "/a/pages/Applications/", y[] = "/a/b", z[] = "/";
+      T(!strcmp(irix_basename(x), "Applications") && !strcmp(irix_basename(y), "b") && !strcmp(irix_basename(z), "/") && !strcmp(irix_basename(0), ".")); }
     return bad;
 }
