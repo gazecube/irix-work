@@ -628,6 +628,16 @@ static void bridge_sprintf(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
         case 'p':
             n = snprintf(tmp, sizeof(tmp), "0x%x", (uint32_t)v);
             break;
+        case 'f': case 'F': case 'e': case 'E':
+        case 'g': case 'G': case 'a': case 'A': {
+            double value;
+            /* N32 variadic floating arguments are promoted doubles carried
+             * as raw bits in the integer argument registers/stack slots. */
+            memcpy(&value, &v, sizeof(value));
+            spec[si++] = *p; spec[si] = 0;
+            n = snprintf(tmp, sizeof(tmp), spec, value);
+            break;
+        }
         case 's': {
             const char *str = guest_cstr(rt, (uint32_t)v);
             if (!str) str = "(null)";

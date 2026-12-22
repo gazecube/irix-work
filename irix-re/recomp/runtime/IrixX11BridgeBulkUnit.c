@@ -292,12 +292,26 @@ static void bridge_common_XCopyPlane(IrixGuestRuntime *rt,IrixGuestCpu *cpu){Dis
 static void bridge_common_XStoreColor(IrixGuestRuntime *rt,IrixGuestCpu *cpu){Display*d=irix_x11_primary_display_from_guest((uint32_t)cpu->gpr[4]);XColor c;cpu->gpr[2]=(d&&common_read_color(rt,(uint32_t)cpu->gpr[6],&c))?(uint32_t)XStoreColor(d,(Colormap)(uint32_t)cpu->gpr[5],&c):0;}
 static void bridge_common_XLookupColor(IrixGuestRuntime *rt,IrixGuestCpu *cpu){Display*d=irix_x11_primary_display_from_guest((uint32_t)cpu->gpr[4]);const char*s=common_cstr(rt,(uint32_t)cpu->gpr[6]);XColor exact,screen;Status ok=(d&&s)?irix_x11_lookup_color(rt,d,(Colormap)(uint32_t)cpu->gpr[5],s,&exact,&screen):0;if(ok){common_write_color(rt,(uint32_t)cpu->gpr[7],&exact);common_write_color(rt,(uint32_t)cpu->gpr[8],&screen);}cpu->gpr[2]=(uint32_t)ok;}
 static void bridge_common_XAllocNamedColor(IrixGuestRuntime *rt,IrixGuestCpu *cpu){Display*d=irix_x11_primary_display_from_guest((uint32_t)cpu->gpr[4]);Colormap cmap=(Colormap)(uint32_t)cpu->gpr[5];const char*s=common_cstr(rt,(uint32_t)cpu->gpr[6]);XColor screen,exact;Status ok=0;if(d&&s){if(!cmap)cmap=DefaultColormap(d,DefaultScreen(d));ok=irix_x11_alloc_named_color(rt,d,cmap,s,&screen,&exact);}if(ok){common_write_color(rt,(uint32_t)cpu->gpr[7],&screen);common_write_color(rt,(uint32_t)cpu->gpr[8],&exact);}cpu->gpr[2]=(uint32_t)ok;}
-/* Emulated overlay colormaps live on a TrueColor host visual, which cannot be written (BadAccess); the palette is accepted and dropped. */
+/* RGBA overlay emulation consumes palette writes locally. Native plane
+ * servers also need the real X colormap updated. */
 void irix_gl_palette_store(unsigned pixel, unsigned r, unsigned g, unsigned b);
+int irix_gl_server_has_native_planes(Display *d);
 static void bridge_common_XStoreColors(IrixGuestRuntime *rt,IrixGuestCpu *cpu){
+    Display *d=irix_x11_primary_display_from_guest((uint32_t)cpu->gpr[4]);
     IrixGuestAddr ga=(uint32_t)cpu->gpr[6];int n=(int32_t)cpu->gpr[7],i;
-    for(i=0;i<n&&ga&&irix_guest_ptr(rt,ga+(IrixGuestAddr)i*12u,12u);++i){XColor c;
-        if(common_read_color(rt,ga+(IrixGuestAddr)i*12u,&c))irix_gl_palette_store((unsigned)c.pixel,c.red,c.green,c.blue);}
+    XColor *colors;
+    cpu->gpr[2]=0;
+    if(!d || n<0 || (n && (!ga || !irix_guest_ptr(rt,ga,(size_t)n*12u))))return;
+    if(!n){cpu->gpr[2]=1;return;}
+    colors=calloc((size_t)n,sizeof(*colors));
+    if(!colors)return;
+    for(i=0;i<n;++i){
+        if(!common_read_color(rt,ga+(IrixGuestAddr)i*12u,&colors[i])){free(colors);return;}
+        irix_gl_palette_store((unsigned)colors[i].pixel,colors[i].red,colors[i].green,colors[i].blue);
+    }
+    if(irix_gl_server_has_native_planes(d))
+        XStoreColors(d,(Colormap)(uint32_t)cpu->gpr[5],colors,n);
+    free(colors);
     cpu->gpr[2]=1;}
 static void bridge_common_XQueryColors(IrixGuestRuntime *rt,IrixGuestCpu *cpu){Display*d=irix_x11_primary_display_from_guest((uint32_t)cpu->gpr[4]);Colormap cmap=(Colormap)(uint32_t)cpu->gpr[5];IrixGuestAddr ga=(uint32_t)cpu->gpr[6];int n=(int32_t)cpu->gpr[7];XColor*cols=0;int i;if(d&&n>0&&ga&&irix_guest_ptr(rt,ga,(size_t)n*12u)){cols=(XColor*)calloc((size_t)n,sizeof(XColor));if(cols){for(i=0;i<n;++i)common_read_color(rt,ga+(IrixGuestAddr)i*12u,&cols[i]);if(!cmap)cmap=DefaultColormap(d,DefaultScreen(d));XQueryColors(d,cmap,cols,n);for(i=0;i<n;++i)common_write_color(rt,ga+(IrixGuestAddr)i*12u,&cols[i]);free(cols);}}cpu->gpr[2]=0;}
 

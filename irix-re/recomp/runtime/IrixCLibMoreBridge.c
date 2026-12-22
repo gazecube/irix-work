@@ -87,8 +87,62 @@ static int sproc_wanted(void)
     }
     return cached;
 }
+/*
+ * blockproc/unblockproc: the primitive under IRIX's user-level semaphores
+ * (uspsema/usvsema).  A counting semaphore per process id; the table lives
+ * in a shared page created before the first sproc so a share group's
+ * members all see it.  (With threads instead of forked processes the same
+ * table works keyed by thread id.)
+ */
+#include <semaphore.h>
+#include <sys/mman.h>
+#define BLOCK_SLOTS 64
+typedef struct { volatile int pid; sem_t sem; } BlockSlot;
+static BlockSlot *g_block;
+
+static void block_table_init(void)
+{
+    int i;
+    if (g_block) return;
+    g_block = mmap(0, sizeof(BlockSlot) * BLOCK_SLOTS, PROT_READ | PROT_WRITE,
+                   MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (g_block == MAP_FAILED) { g_block = 0; return; }
+    for (i = 0; i < BLOCK_SLOTS; ++i) { g_block[i].pid = 0; sem_init(&g_block[i].sem, 1, 0); }
+}
+
+static BlockSlot *block_slot(int pid)
+{
+    int i;
+    if (!g_block) return 0;
+    for (i = 0; i < BLOCK_SLOTS; ++i)
+        if (g_block[i].pid == pid) return &g_block[i];
+    for (i = 0; i < BLOCK_SLOTS; ++i) {
+        int zero = 0;
+        if (__atomic_compare_exchange_n(&g_block[i].pid, &zero, pid, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+            return &g_block[i];
+    }
+    return 0;
+}
+
+static void b_blockproc(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
+{
+    BlockSlot *b = block_slot((int)ARG(0));
+    (void)rt;
+    if (b) { while (sem_wait(&b->sem) != 0 && errno == EINTR) ; }
+    RET(0);
+}
+
+static void b_unblockproc(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
+{
+    BlockSlot *b = block_slot((int)ARG(0));
+    (void)rt;
+    if (b) sem_post(&b->sem);
+    RET(0);
+}
+
 static void b_sproc(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
 {
+    block_table_init();
     if (!sproc_wanted()) { FAIL(ENOSYS); return; }
     cpu->gpr[2] = 1129; /* SYS_sproc */
     irix_guest_syscall(rt, cpu);
@@ -972,7 +1026,7 @@ IrixGuestFunction irix_clib_more_bridge_lookup(const char *name)
         { "pthread_cond_broadcast", b_zero }, { "pthread_cond_wait", b_zero },
         { "pthread_self", b_one },
         { "setlabel", b_zero }, { "pfmt", b_pfmt }, { "lfmt", b_pfmt }, { "setcat", b_null }, { "addsev", b_zero },
-        { "sproc", b_sproc }, { "blockproc", b_zero }, { "unblockproc", b_zero },
+        { "sproc", b_sproc }, { "blockproc", b_blockproc }, { "unblockproc", b_unblockproc },
         { "__libc_threadbind", b_zero }, { "__libc_threadunbind", b_zero },
         { "mpin", b_zero }, { "munpin", b_zero },
         { "sgidladd", b_null }, { "sgidlopen_version", b_null },

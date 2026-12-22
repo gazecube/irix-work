@@ -22,6 +22,8 @@ extern IrixGuestAddr irix_guest_xt_compat_alloc(IrixGuestRuntime *rt,
 
 
 
+static uint64_t interp_syscalls;  /* progress counter for the step cap */
+
 static uint64_t sx32(uint32_t v)
 {
     return (uint64_t)(int64_t)(int32_t)v;
@@ -507,6 +509,7 @@ static int exec_simple(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
             cpu->gpr[rd] = (uint64_t)((int64_t)cpu->gpr[rtno] >> (sa + 32u));
             break;
         case 0x0c:
+            interp_syscalls++;
             irix_guest_syscall(rt, cpu);
             break;
         case 0x0d:
@@ -1305,15 +1308,30 @@ static int is_lazy_plt_call(IrixGuestRuntime *rt, IrixGuestAddr pc)
 
 /* IRIX_WATCH_PC=pc[,pc...] (hex): print the main registers each time one of
  * these PCs is about to execute. */
-static void watch_pc(const IrixGuestCpu *cpu, IrixGuestAddr pc)
+static void watch_pc(IrixGuestRuntime *rt, const IrixGuestCpu *cpu, IrixGuestAddr pc)
 {
     static const char *watch;
     static int watch_init;
+    static IrixGuestAddr mem_addr;
+    static uint32_t mem_last;
     const char *w;
 
     if (!watch_init) {
+        const char *m = getenv("IRIX_WATCH_MEM");
         watch = getenv("IRIX_WATCH_PC");
+        if (m)
+            mem_addr = (IrixGuestAddr)strtoul(m, 0, 16);
         watch_init = 1;
+    }
+    /* IRIX_WATCH_MEM=addr (hex): report the PC after any change to that word. */
+    if (mem_addr && irix_guest_ptr(rt, mem_addr, 4u)) {
+        uint32_t now = irix_guest_read32be(rt, mem_addr);
+        if (now != mem_last) {
+            fprintf(stderr, "watch mem %08x: %08x -> %08x before pc=%08x ra=%08x sp=%08x\n",
+                    (unsigned)mem_addr, (unsigned)mem_last, (unsigned)now, (unsigned)pc,
+                    (unsigned)cpu->gpr[31], (unsigned)cpu->gpr[29]);
+            mem_last = now;
+        }
     }
     for (w = watch; w && *w;) {
         char *e;
@@ -1321,10 +1339,11 @@ static void watch_pc(const IrixGuestCpu *cpu, IrixGuestAddr pc)
         if (e == w)
             break;
         if (v == pc)
-            fprintf(stderr, "watch pc=%08x gp=%08x sp=%08x ra=%08x t9=%08x v0=%08x a0=%08x\n",
+            fprintf(stderr, "watch pc=%08x gp=%08x sp=%08x ra=%08x t9=%08x v0=%08x a0-a3=%08x,%08x,%08x,%08x\n",
                     (unsigned)pc, (unsigned)cpu->gpr[28], (unsigned)cpu->gpr[29],
-                    (unsigned)cpu->gpr[31], (unsigned)cpu->gpr[25],
-                    (unsigned)cpu->gpr[2], (unsigned)cpu->gpr[4]);
+                    (unsigned)cpu->gpr[31], (unsigned)cpu->gpr[25], (unsigned)cpu->gpr[2],
+                    (unsigned)cpu->gpr[4], (unsigned)cpu->gpr[5],
+                    (unsigned)cpu->gpr[6], (unsigned)cpu->gpr[7]);
         w = *e == ',' ? e + 1 : e;
     }
 }
@@ -1346,7 +1365,7 @@ int irix_mips_interp_step(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
         return -1;
 
     irix_pc_ring[irix_pc_ring_pos++ & 8191u] = pc;
-    watch_pc(cpu, pc);
+    watch_pc(rt, cpu, pc);
 
     insn = irix_guest_read32be(rt, pc);
     if (rt->trapped)
@@ -1612,6 +1631,59 @@ int irix_mips_interp_invoke(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
     return result;
 }
 
+/*
+ * Interpreter policy: the interpreter is far too slow to live in a desktop session, so every entry
+ * into it is policed.  IRIX_INTERP=allow (default) runs as before, =census counts the entry addresses
+ * and prints them at exit (the list of code still to be lifted to native), =forbid refuses: the entry
+ * is logged once and the guest traps, so interpreted code can never silently slow a session down.
+ */
+#define INTERP_CENSUS_SLOTS 512u
+static struct { uint32_t address; uint32_t count; } interp_census[INTERP_CENSUS_SLOTS];
+static int interp_policy = -1;          /* 0 allow, 1 census, 2 forbid */
+
+static void interp_census_dump(void)
+{
+    unsigned i;
+
+    fprintf(stderr, "IRIX interpreter census (entry address: calls)\n");
+    for (i = 0; i < INTERP_CENSUS_SLOTS; i++)
+        if (interp_census[i].count)
+            fprintf(stderr, "  %08x: %u\n", interp_census[i].address, interp_census[i].count);
+}
+
+static int interp_policy_check(IrixGuestRuntime *rt, IrixGuestAddr address)
+{
+    unsigned slot;
+    unsigned probes;
+
+    if (interp_policy < 0) {
+        const char *v = getenv("IRIX_INTERP");
+        interp_policy = (v && !strcmp(v, "forbid")) ? 2 : (v && !strcmp(v, "census")) ? 1 : 0;
+        if (interp_policy)
+            atexit(interp_census_dump);
+    }
+    if (!interp_policy)
+        return 0;
+
+    slot = (address >> 2) % INTERP_CENSUS_SLOTS;
+    for (probes = 0; probes < INTERP_CENSUS_SLOTS; probes++, slot = (slot + 1) % INTERP_CENSUS_SLOTS) {
+        if (interp_census[slot].count && interp_census[slot].address != address)
+            continue;
+        if (!interp_census[slot].count)
+            interp_census[slot].address = address;
+        if (!interp_census[slot].count++ && interp_policy == 2)
+            fprintf(stderr, "IRIX interpreter forbidden (IRIX_INTERP=forbid): entry at %08x\n", address);
+        break;
+    }
+    if (interp_policy == 2) {
+        rt->trapped = 1;
+        rt->trap_pc = address;
+        rt->trap_code = 0xeeee4003u;
+        return -1;
+    }
+    return 0;
+}
+
 int irix_mips_interp_call(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
                           IrixGuestAddr address)
 {
@@ -1631,11 +1703,25 @@ int irix_mips_interp_call(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
         rt->current_pc - translated_frame->address < translated_frame->size)
         outer_ra = translated_frame->return_address;
 
+    if (interp_policy_check(rt, address) != 0)
+        return -1;
+
     if (!mapped_exec(rt, address))
         return -1;
 
     
-    while (!rt->trapped && steps++ < max_steps) {
+    uint64_t seen_syscalls = interp_syscalls;
+    for (;;) {
+        /* The step cap catches runaway loops, not long-lived programs: a guest that keeps making
+         * system calls (an interpreted event loop such as osview's) is making progress. */
+        if (steps++ >= max_steps) {
+            if (interp_syscalls == seen_syscalls)
+                break;
+            seen_syscalls = interp_syscalls;
+            steps = 0;
+        }
+        if (rt->trapped)
+            break;
         if (irix_guest_poll_alarm(rt, cpu) != 0 || rt->trapped)
             return -1;
         /*
@@ -1697,7 +1783,7 @@ int irix_mips_interp_call(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
         if (!mapped_exec(rt, pc))
             break;
         irix_pc_ring[irix_pc_ring_pos++ & 8191u] = pc;
-        watch_pc(cpu, pc);
+        watch_pc(rt, cpu, pc);
         {
             /* IRIX_WATCH_ENTRY=<pc>,<offset>: when execution reaches <pc>,
              * remember sp+<offset> and report the first instruction that
@@ -2041,8 +2127,11 @@ int irix_mips_interp_call(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
             }
             if (rs == 25u) {
                 cpu->pc = pc;
-                if (irix_guest_call(rt, cpu, target) != 0)
+                if (irix_guest_call(rt, cpu, target) != 0) {
+                    if (getenv("IRIX_TRACE_RLD") && !rt->trapped)
+                        fprintf(stderr, "IRIX interp call %08x from pc=%08x returned nonzero (no trap)\n", (unsigned)target, (unsigned)pc);
                     return -1;
+                }
                 return 0;
             }
             pc = target;
@@ -2069,8 +2158,11 @@ int irix_mips_interp_call(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
                                  (uint32_t)caller_gp);
                 else if (rd == 31u)
                     lazy_gp_push(pc + 8u, (uint32_t)caller_gp);
-                if (irix_guest_call(rt, cpu, target) != 0)
+                if (irix_guest_call(rt, cpu, target) != 0) {
+                    if (getenv("IRIX_TRACE_RLD") && !rt->trapped)
+                        fprintf(stderr, "IRIX interp call %08x from pc=%08x returned nonzero (no trap)\n", (unsigned)target, (unsigned)pc);
                     return -1;
+                }
                 if (rd == 31u && !is_lazy_plt_call(rt, pc)) {
                     uint32_t unused;
                     lazy_gp_pop(pc + 8u, &unused);
@@ -2117,8 +2209,11 @@ int irix_mips_interp_call(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
                 if (exec_delay(rt, cpu, pc + 4u) != 0)
                     return -1;
                 cpu->pc = pc;
-                if (irix_guest_call(rt, cpu, target) != 0)
+                if (irix_guest_call(rt, cpu, target) != 0) {
+                    if (getenv("IRIX_TRACE_RLD") && !rt->trapped)
+                        fprintf(stderr, "IRIX interp call %08x from pc=%08x returned nonzero (no trap)\n", (unsigned)target, (unsigned)pc);
                     return -1;
+                }
                 pc += 8u;
                 continue;
             }
@@ -2151,8 +2246,11 @@ int irix_mips_interp_call(IrixGuestRuntime *rt, IrixGuestCpu *cpu,
                 }
                 if (te && te->address == target && target != address) {
                     cpu->pc = pc;
-                    if (irix_guest_call(rt, cpu, target) != 0)
+                    if (irix_guest_call(rt, cpu, target) != 0) {
+                        if (getenv("IRIX_TRACE_RLD") && !rt->trapped)
+                            fprintf(stderr, "IRIX interp call %08x from pc=%08x returned nonzero (no trap)\n", (unsigned)target, (unsigned)pc);
                         return -1;
+                    }
                     return 0;
                 }
             }

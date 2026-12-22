@@ -51,6 +51,9 @@ set_target_properties(irix_recomp_runtime PROPERTIES
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(irix_xwsh_stream_test tests/IrixXwshStreamTest.c)
+    add_test(NAME irix_xwsh_stream_test COMMAND irix_xwsh_stream_test)
+
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(NAME irix_native32_lowering_test
@@ -112,6 +115,19 @@ if(BUILD_TESTING)
         irix_recomp_runtime X11::X11 m)
     add_test(NAME irix_xt_gc_lifetime_test COMMAND irix_xt_gc_lifetime_test)
     set_tests_properties(irix_xt_gc_lifetime_test PROPERTIES SKIP_RETURN_CODE 77)
+
+    add_executable(irix_gui_dispatch_test tests/IrixGuiDispatchTest.c)
+    target_link_libraries(irix_gui_dispatch_test PRIVATE
+        -Wl,--whole-archive irix_recomp_libc_bridge irix_recomp_x11_bridge
+        -Wl,--no-whole-archive irix_recomp_runtime X11::X11 m)
+    add_test(NAME irix_gui_dispatch_legacy_test COMMAND irix_gui_dispatch_test legacy)
+    add_test(NAME irix_gui_dispatch_compiled_test COMMAND irix_gui_dispatch_test compiled)
+
+    add_executable(irix_tty_ioctl_test tests/IrixTtyIoctlTest.c)
+    target_link_libraries(irix_tty_ioctl_test PRIVATE
+        -Wl,--whole-archive irix_recomp_libc_bridge irix_recomp_x11_bridge
+        -Wl,--no-whole-archive irix_recomp_runtime X11::X11 util m)
+    add_test(NAME irix_tty_ioctl_test COMMAND irix_tty_ioctl_test)
 
     add_executable(irix_mips_call_boundary_test tests/IrixMipsCallBoundaryTest.c)
     target_link_libraries(irix_mips_call_boundary_test PRIVATE
@@ -283,6 +299,15 @@ if(X11_FOUND)
         message(WARNING "Neither PulseAudio nor ALSA development files found; IRIX audio bridge disabled")
         target_sources(irix_recomp_x11_bridge PRIVATE runtime/IrixAlBridgeStub.c)
     endif()
+    find_library(IRIX_X11_XCB_LIB X11-xcb)
+    find_library(IRIX_XCB_LIB xcb)
+    if(IRIX_X11_XCB_LIB AND IRIX_XCB_LIB AND EXISTS /usr/include/X11/Xlib-xcb.h)
+        message(STATUS "Using host libxcb for the XSGIvc (SGI video control) bridge")
+        target_sources(irix_recomp_x11_bridge PRIVATE runtime/IrixXsgivcBridge.c)
+        target_link_libraries(irix_recomp_x11_bridge PUBLIC ${IRIX_X11_XCB_LIB} ${IRIX_XCB_LIB})
+    else()
+        target_sources(irix_recomp_x11_bridge PRIVATE runtime/IrixXsgivcBridgeStub.c)
+    endif()
     target_include_directories(irix_recomp_x11_bridge PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/runtime
     )
@@ -299,15 +324,6 @@ if(X11_FOUND)
     endif()
     if(IRIX_HOST_XT_LIBRARY)
         message(STATUS "Using host Xt: ${IRIX_HOST_XT_LIBRARY}")
-    find_library(IRIX_X11_XCB_LIB X11-xcb)
-    find_library(IRIX_XCB_LIB xcb)
-    if(IRIX_X11_XCB_LIB AND IRIX_XCB_LIB AND EXISTS /usr/include/X11/Xlib-xcb.h)
-        message(STATUS "Using host libxcb for the XSGIvc (SGI video control) bridge")
-        target_sources(irix_recomp_x11_bridge PRIVATE runtime/IrixXsgivcBridge.c)
-        target_link_libraries(irix_recomp_x11_bridge PUBLIC ${IRIX_X11_XCB_LIB} ${IRIX_XCB_LIB})
-    else()
-        target_sources(irix_recomp_x11_bridge PRIVATE runtime/IrixXsgivcBridgeStub.c)
-    endif()
         target_link_libraries(irix_recomp_x11_bridge PUBLIC ${IRIX_HOST_XT_LIBRARY})
     else()
         message(WARNING "Host Xt development/runtime library not found; Xt hybrid bridge will fail to link")
@@ -901,6 +917,11 @@ if(IRIX_DEV_TREE)
                 # AppRunner.c is now bootstrap/startup glue for that ELF, not
                 # the public identity of the executable.
                 add_executable(${_app_runner_target} EXCLUDE_FROM_ALL runtime/AppRunner.c)
+                if(_app_name STREQUAL "xwsh")
+                    target_sources(${_app_runner_target} PRIVATE runtime/IrixXwshCompat.c)
+                    target_compile_definitions(${_app_runner_target} PRIVATE
+                        IRIX_APP_COMPAT_INIT=irix_xwsh_compat_init)
+                endif()
                 set_target_properties(${_app_runner_target} PROPERTIES
                     OUTPUT_NAME "${_app_elf_name}"
                     RUNTIME_OUTPUT_DIRECTORY "${_app_root_dir}"

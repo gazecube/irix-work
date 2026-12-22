@@ -19,14 +19,26 @@ default_guest_runner="@CMAKE_CURRENT_BINARY_DIR@/irix-guest-exec"
 #   <prefix>/bin/irix-session  <prefix>/root  <prefix>/tree  <prefix>/lib
 self="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 prefix="$(cd "$(dirname "$self")/.." 2>/dev/null && pwd)"
-if [ -d "$prefix/root" ] && [ -d "$prefix/tree" ]; then
+if [ "$self" = /usr/bin/irix-session ]; then
+    default_root=/usr/lib/irix-recomp/native
+    runtime=/usr/lib/irix-recomp/guest
+    default_guest_runner=/usr/libexec/irix-guest-exec
+    export IRIX_CORE_IMAGE_DIR=/usr/lib/irix-recomp/core-image
+    # A host install must not inherit the compiled development-tree fallback.
+    export IRIX_RECOMP_FALLBACK_ROOT="${IRIX_RECOMP_FALLBACK_ROOT:-/}"
+    LD_LIBRARY_PATH="/usr/lib/irix-recomp${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LD_LIBRARY_PATH
+elif [ -d "$prefix/root" ] && [ -d "$prefix/tree" ]; then
     default_root="$prefix/root"
     runtime="$prefix/tree"
     default_guest_runner="$prefix/bin/irix-guest-exec"
     LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export LD_LIBRARY_PATH
 fi
+# Child launches must prefer this same set of rebuilt runners.
 root="${IRIX_RECOMP_ROOT:-$default_root}"
+IRIX_RECOMP_ROOT="$root"
+export IRIX_RECOMP_ROOT
 IRIX_RUNTIME_TREE="${IRIX_RUNTIME_TREE:-$runtime}"
 export IRIX_RUNTIME_TREE
 runtime="$IRIX_RUNTIME_TREE"
@@ -173,8 +185,10 @@ export IRIX_SESSION_SCRIPT
 
 cleanup()
 {
+    [ -n "${soundscheme_pid:-}" ] && kill "$soundscheme_pid" 2>/dev/null || true
     [ -n "${fm_pid:-}" ] && kill "$fm_pid" 2>/dev/null || true
     [ -n "${toolchest_pid:-}" ] && kill "$toolchest_pid" 2>/dev/null || true
+    for p in ${ewmhd_pids:-}; do kill "$p" 2>/dev/null || true; done
     [ -n "${wm_pid:-}" ] && kill "$wm_pid" 2>/dev/null || true
 }
 echo $$ > "$pidfile"
@@ -199,12 +213,10 @@ echo "IRIX session: starting 4Dwm on $DISPLAY"
 # SG_UseBackgrounds makes 4Dwm run bgInit, which publishes the
 # _SGI_DESKS_BACKGROUND_DAEMON_WINDOW<root> selection used by the
 # Background panel and xsetroot.
-# The stock IRIX app-defaults ship *freezeOnConfig: false, which makes 4Dwm
-# draw move/resize outlines with FlashOutline (draw, sync, erase, sync in a
-# loop), so the outline blinks.  True grabs the server and uses the steady
-# DrawOutline instead.  Set IRIX_4DWM_FREEZE_ON_CONFIG=false for the original
-# blinking behaviour.
-freeze_on_config="${IRIX_4DWM_FREEZE_ON_CONFIG:-true}"
+# Keep the stock unfrozen drag path so other clients keep updating.
+# IRIX_4DWM_FREEZE_ON_CONFIG=true explicitly opts into a server grab and
+# steady outline at the cost of freezing other X clients during the drag.
+freeze_on_config="${IRIX_4DWM_FREEZE_ON_CONFIG:-false}"
 # On a traditional multihead server (:0.0, :0.1) 4Dwm can manage every screen
 # with -multiscreen, as Mwm does.  Opt-in with IRIX_4DWM_MULTISCREEN=1: it
 # currently traps in XtScreenDatabase/XrmEnumerateDatabase for screen 1.
@@ -290,6 +302,40 @@ done
 if [ "$wait_status" -ne 0 ]; then
     echo "IRIX session: wait4wm timed out: $wait_status" >&2
     exit "$wait_status"
+fi
+
+# Restore Xsession.dt's sound service after wait4wm, before desktop clients.
+# Use the daemon's supported bell redirection on hosts without an SGI bell.
+if [ "$(cat "$runtime/etc/config/soundscheme" 2>/dev/null)" = on ] &&
+   [ -x "$root/usr/sbin/soundscheme" ]; then
+    guest_exec /usr/sbin/soundscheme -default_bell &
+    soundscheme_pid=$!
+    if [ -r "$desktop_dir/DesktopAudioDevice" ] && [ -x "$root/usr/sbin/setAudioDevice" ]; then
+        audio_device=$(cat "$desktop_dir/DesktopAudioDevice")
+        guest_exec /usr/sbin/setAudioDevice "$audio_device" &
+    fi
+fi
+
+# 4Dwm has no EWMH, so fullscreen requests and the drag requests of frameless apps
+# (Steam, Discord, other Chromium/GTK windows with their own title bars) go unanswered.
+# ewmhd (desktop-integration/ewmhd) answers them beside 4Dwm, one per screen it manages.
+# IRIX_EWMHD=0 turns it off.
+ewmhd_pids=
+if [ "${IRIX_EWMHD:-1}" = 1 ] && command -v ewmhd >/dev/null 2>&1; then
+    xdisp="${DISPLAY%.*}"
+    xs=0
+    while [ "$xs" -lt 8 ] && xdpyinfo -display "$xdisp.$xs" >/dev/null 2>&1; do
+        if xprop -display "$xdisp.$xs" -root _MOTIF_WM_INFO 2>/dev/null | grep -q WM_INFO &&
+           ! xprop -display "$xdisp.$xs" -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q "window id"; then
+            if [ -n "$session_logdir" ]; then
+                DISPLAY="$xdisp.$xs" ewmhd >>"$session_logdir/ewmhd.screen$xs.log" 2>&1 &
+            else
+                DISPLAY="$xdisp.$xs" ewmhd 2>/dev/null &
+            fi
+            ewmhd_pids="$ewmhd_pids $!"
+        fi
+        xs=$((xs + 1))
+    done
 fi
 
 echo "IRIX session: 4Dwm ready; starting Toolchest"
@@ -384,6 +430,20 @@ if command -v xwininfo >/dev/null 2>&1 && command -v xprop >/dev/null 2>&1; then
 fi
 
 if [ -r "$runtime/usr/sbin/bgicons" ] && [ -r "$runtime/usr/sysadm/bin/sabgicons" ]; then
+    # bgicons trusts its saved database and does not recreate references that
+    # disappeared during recovery. Rebuild its cache if the icon directory is
+    # empty, preserving the old database for recovery.
+    have_sysadmin_icons=false
+    for sysadmin_icon in "$sysdesktopicondir"/*; do
+        if [ -e "$sysadmin_icon" ] || [ -L "$sysadmin_icon" ]; then
+            have_sysadmin_icons=true
+            break
+        fi
+    done
+    if ! "$have_sysadmin_icons" && [ -s "$sysdesktopdir/SysadmBgIconDB" ]; then
+        mv "$sysdesktopdir/SysadmBgIconDB" \
+            "$sysdesktopdir/SysadmBgIconDB.missing-icons.$(date +%Y%m%d-%H%M%S)"
+    fi
     # System administration background icons (removable media via mediad,
     # disks).  sabgicons stops when its stdin reaches EOF here, whereas
     # Xsession.dt's stdin never does, so keep a pipe open for it.
@@ -412,6 +472,11 @@ if [ -x "$sgisession" ]; then
     "$sgisession" &
 elif [ -r "$sgisession" ]; then
     sh "$sgisession" &
+fi
+
+# Xsession.dt restores the user audio panel state after .sgisession.
+if [ -r "$HOME/.audiopanelrc" ] && [ -x "$root/usr/sbin/audiostate" ]; then
+    guest_exec /usr/sbin/audiostate -openfile "$HOME/.audiopanelrc"
 fi
 
 echo "IRIX session: running"

@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <fcntl.h>
 
@@ -158,6 +159,204 @@ void irix_compat_syssgi(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
     int64_t result;
 
     switch (request) {
+    /*
+     * IRIX array sessions live in the irix-on-gentoo kernel (patch 0016, syscalls
+     * 1009..1019).  The guest's handles and project ids are 64-bit big-endian values
+     * in guest memory; -1 in place of a pointer means "the calling process's session".
+     */
+    case SGI_GETASH: { /* getash(pid, ash_t *out) */
+        IrixGuestAddr out = (IrixGuestAddr)(uint32_t)cpu->gpr[6];
+        uint64_t ash = 0;
+
+        if (!irix_guest_ptr(rt, out, 8u)) {
+            errno = EFAULT;
+            compat_result(cpu, -1);
+            return;
+        }
+        result = syscall(1009, (int)(int32_t)cpu->gpr[5], &ash);
+        if (result == 0)
+            irix_guest_write64be(rt, out, ash);
+        compat_result(cpu, result);
+        return;
+    }
+
+    case SGI_SETASH: { /* setash(const ash_t *old or -1, const ash_t *new) */
+        IrixGuestAddr oldp = (IrixGuestAddr)(uint32_t)cpu->gpr[5];
+        IrixGuestAddr newp = (IrixGuestAddr)(uint32_t)cpu->gpr[6];
+        uint64_t oldv = 0, newv;
+
+        if (!irix_guest_ptr(rt, newp, 8u) ||
+            (oldp != 0xffffffffu && !irix_guest_ptr(rt, oldp, 8u))) {
+            errno = EFAULT;
+            compat_result(cpu, -1);
+            return;
+        }
+        newv = irix_guest_read64be(rt, newp);
+        if (oldp != 0xffffffffu)
+            oldv = irix_guest_read64be(rt, oldp);
+        result = syscall(1010, oldp == 0xffffffffu ? (void *)-1L : (void *)&oldv, &newv);
+        compat_result(cpu, result);
+        return;
+    }
+
+    case SGI_NEWARRAYSESS: /* newarraysess(pid) */
+        result = syscall(1011, (int)(int32_t)cpu->gpr[5]);
+        compat_result(cpu, result);
+        return;
+
+    case SGI_JOINARRAYSESS: { /* joinarraysess(pid, const ash_t *ash) */
+        IrixGuestAddr ashp = (IrixGuestAddr)(uint32_t)cpu->gpr[6];
+        uint64_t ash;
+
+        if (!irix_guest_ptr(rt, ashp, 8u)) {
+            errno = EFAULT;
+            compat_result(cpu, -1);
+            return;
+        }
+        ash = irix_guest_read64be(rt, ashp);
+        result = syscall(1012, (int)(int32_t)cpu->gpr[5], &ash);
+        compat_result(cpu, result);
+        return;
+    }
+
+    case SGI_PIDSINASH: { /* pidsinash(const ash_t *ash, pid_t *pids or NULL, max) */
+        IrixGuestAddr ashp = (IrixGuestAddr)(uint32_t)cpu->gpr[5];
+        IrixGuestAddr outp = (IrixGuestAddr)(uint32_t)cpu->gpr[6];
+        int max = (int)(int32_t)cpu->gpr[7];
+        uint64_t ash;
+        int *buf = NULL;
+        long n;
+        int i;
+
+        if (!irix_guest_ptr(rt, ashp, 8u) ||
+            (outp && (max < 0 || !irix_guest_ptr(rt, outp, (uint32_t)max * 4u)))) {
+            errno = EFAULT;
+            compat_result(cpu, -1);
+            return;
+        }
+        ash = irix_guest_read64be(rt, ashp);
+        if (outp) {
+            buf = calloc(max ? (size_t)max : 1u, sizeof(*buf));
+            if (!buf) {
+                errno = ENOMEM;
+                compat_result(cpu, -1);
+                return;
+            }
+        }
+        n = syscall(1013, &ash, buf, max);
+        if (n >= 0 && buf)
+            for (i = 0; i < n && i < max; ++i)
+                irix_guest_write32be(rt, outp + (uint32_t)i * 4u, (uint32_t)buf[i]);
+        if (n < 0 && errno == ENOMEM && buf)	/* IRIX copies what fits, then reports ENOMEM */
+            for (i = 0; i < max; ++i)
+                irix_guest_write32be(rt, outp + (uint32_t)i * 4u, (uint32_t)buf[i]);
+        free(buf);
+        compat_result(cpu, n);
+        return;
+    }
+
+    case SGI_ENUMASHS: { /* enumashs(ash_t *list, n): count of active handles */
+        IrixGuestAddr outp = (IrixGuestAddr)(uint32_t)cpu->gpr[5];
+        int count = (int)(int32_t)cpu->gpr[6];
+        uint64_t *buf;
+        long n;
+        int i;
+
+        if (count < 1) {
+            errno = EINVAL;
+            compat_result(cpu, -1);
+            return;
+        }
+        if (!irix_guest_ptr(rt, outp, (uint32_t)count * 8u)) {
+            errno = EFAULT;
+            compat_result(cpu, -1);
+            return;
+        }
+        buf = calloc((size_t)count, sizeof(*buf));
+        if (!buf) {
+            errno = ENOMEM;
+            compat_result(cpu, -1);
+            return;
+        }
+        n = syscall(1014, buf, count);
+        if (n >= 0 || errno == ENOMEM)
+            for (i = 0; i < count; ++i)
+                irix_guest_write64be(rt, outp + (uint32_t)i * 8u, buf[i]);
+        free(buf);
+        compat_result(cpu, n);
+        return;
+    }
+
+    case SGI_SETASMACHID: /* setasmachid(id) */
+        result = syscall(1015, (int)(int32_t)cpu->gpr[5]);
+        compat_result(cpu, result);
+        return;
+
+    case SGI_GETASMACHID: /* getasmachid() */
+        result = syscall(1016);
+        compat_result(cpu, result);
+        return;
+
+    case SGI_GETPRID: { /* getprid(const ash_t *ash or -1, prid_t *out) */
+        IrixGuestAddr ashp = (IrixGuestAddr)(uint32_t)cpu->gpr[5];
+        IrixGuestAddr out = (IrixGuestAddr)(uint32_t)cpu->gpr[6];
+        uint64_t ash = 0, prid = 0;
+
+        if (!irix_guest_ptr(rt, out, 8u) ||
+            (ashp != 0xffffffffu && !irix_guest_ptr(rt, ashp, 8u))) {
+            errno = EFAULT;
+            compat_result(cpu, -1);
+            return;
+        }
+        if (ashp != 0xffffffffu)
+            ash = irix_guest_read64be(rt, ashp);
+        result = syscall(1017, ashp == 0xffffffffu ? (void *)-1L : (void *)&ash, &prid);
+        if (result == 0)
+            irix_guest_write64be(rt, out, prid);
+        compat_result(cpu, result);
+        return;
+    }
+
+    case SGI_SETPRID: { /* setprid(const ash_t *ash or -1, const prid_t *prid) */
+        IrixGuestAddr ashp = (IrixGuestAddr)(uint32_t)cpu->gpr[5];
+        IrixGuestAddr pridp = (IrixGuestAddr)(uint32_t)cpu->gpr[6];
+        uint64_t ash = 0, prid;
+
+        if (!irix_guest_ptr(rt, pridp, 8u) ||
+            (ashp != 0xffffffffu && !irix_guest_ptr(rt, ashp, 8u))) {
+            errno = EFAULT;
+            compat_result(cpu, -1);
+            return;
+        }
+        prid = irix_guest_read64be(rt, pridp);
+        if (ashp != 0xffffffffu)
+            ash = irix_guest_read64be(rt, ashp);
+        result = syscall(1018, ashp == 0xffffffffu ? (void *)-1L : (void *)&ash, &prid);
+        compat_result(cpu, result);
+        return;
+    }
+
+    case SGI_GETDFLTPRID: { /* getdfltprid(prid_t *out) */
+        IrixGuestAddr out = (IrixGuestAddr)(uint32_t)cpu->gpr[5];
+        uint64_t prid = 0;
+
+        if (!irix_guest_ptr(rt, out, 8u)) {
+            errno = EFAULT;
+            compat_result(cpu, -1);
+            return;
+        }
+        result = syscall(1019, &prid);
+        if (result == 0)
+            irix_guest_write64be(rt, out, prid);
+        compat_result(cpu, result);
+        return;
+    }
+
+    case SGI_SETSID: /* SGI_SETSID: irix/kern/os/syssgi.c just calls setsid() */
+        result = (int64_t)setsid();
+        compat_result(cpu, result);
+        return;
+
     case SGI_SETPGID: /* SGI_SETPGID */
         result = (int64_t)setpgid((pid_t)(int32_t)cpu->gpr[5],
                                  (pid_t)(int32_t)cpu->gpr[6]);
@@ -192,6 +391,9 @@ void irix_compat_syssgi(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
             break;
         case 5: /* _SC_OPEN_MAX */
             value = sysconf(_SC_OPEN_MAX);
+            break;
+        case 31: /* _SC_KERN_POINTERS: kernel pointer size in bits (scalls.c); a 64-bit kernel */
+            value = 64;
             break;
         case 25: /* _SC_ACL: no IRIX ACL extension in this runtime. */
         case 26: /* _SC_AUDIT */

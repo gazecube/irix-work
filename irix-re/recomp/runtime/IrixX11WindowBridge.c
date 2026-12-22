@@ -528,7 +528,7 @@ static void bridge_XCreateWindow(IrixGuestRuntime *rt, IrixGuestCpu *cpu)
     }
     {
         Window guest_parent = 0;
-        if (visual && visual != (Visual *)CopyFromParent && parent) {
+        if (depth == 32 && visual && visual != (Visual *)CopyFromParent && parent) {
             XWindowAttributes pwa;
             if (XGetWindowAttributes(dpy, parent, &pwa) &&
                 irix_gl_is_overlay_visual(dpy, XScreenNumberOfScreen(pwa.screen),
