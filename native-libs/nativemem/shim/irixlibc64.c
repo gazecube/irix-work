@@ -20,6 +20,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pwd.h>
+#include <shadow.h>
+#include <grp.h>
 #include <signal.h>
 #include <time.h>
 #include <wchar.h>
@@ -852,8 +854,10 @@ int irix_stat(const char *p, unsigned char *buf) { struct stat st; int r = stat(
 int irix_lstat(const char *p, unsigned char *buf) { struct stat st; int r = lstat(p, &st); SETERR(); return r ? r : fill_stat(buf, &st); }
 int irix_fstat(int fd, unsigned char *buf) { struct stat st; int r = fstat(fd, &st); SETERR(); return r ? r : fill_stat(buf, &st); }
 
-/* ---- struct passwd: IRIX has pw_age and pw_comment between pw_gid and pw_gecos --------------------------------------------- */
+/* ---- struct passwd: IRIX has pw_age and pw_comment between pw_gid and pw_gecos.  The functions with a buffer of their own return
+ *      a struct xpasswd, which goes on after pw_shell: where the entry comes from (0: this machine) and its NIS fields (none). ---- */
 struct ipasswd { char *pw_name, *pw_passwd; int pw_uid, pw_gid; char *pw_age, *pw_comment, *pw_gecos, *pw_dir, *pw_shell; };
+struct ixpasswd { struct ipasswd p; int pw_origin; char *pw_yp_passwd, *pw_yp_gecos, *pw_yp_dir, *pw_yp_shell, *pw_yp_netgroup; };
 static struct ipasswd *conv_pw(struct ipasswd *o, const struct passwd *p)
 {
     static char empty[1];
@@ -862,9 +866,38 @@ static struct ipasswd *conv_pw(struct ipasswd *o, const struct passwd *p)
     o->pw_age = empty; o->pw_comment = empty; o->pw_gecos = p->pw_gecos; o->pw_dir = p->pw_dir; o->pw_shell = p->pw_shell;
     return o;
 }
-struct ipasswd *irix_getpwnam(const char *n) { static __thread struct ipasswd o; return conv_pw(&o, getpwnam(n)); }
-struct ipasswd *irix_getpwuid(int u) { static __thread struct ipasswd o; return conv_pw(&o, getpwuid((uid_t)u)); }
-struct ipasswd *irix_getpwent(void) { static __thread struct ipasswd o; return conv_pw(&o, getpwent()); }
+struct ipasswd *irix_getpwnam(const char *n) { static __thread struct ixpasswd o; return conv_pw(&o.p, getpwnam(n)); }
+struct ipasswd *irix_getpwuid(int u) { static __thread struct ixpasswd o; return conv_pw(&o.p, getpwuid((uid_t)u)); }
+struct ipasswd *irix_getpwent(void) { static __thread struct ixpasswd o; return conv_pw(&o.p, getpwent()); }
+/* reading and writing files in the format of /etc/passwd, /etc/shadow and /etc/group: the stream is an IRIX one */
+struct ipasswd *irix_fgetpwent(struct ifile *f)
+{
+    static __thread struct ixpasswd o;
+    FILE *h = host_of(f);
+    struct ipasswd *r = conv_pw(&o.p, fgetpwent(h));
+    sync_flags(f, h);
+    return r;
+}
+int irix_putpwent(const struct ipasswd *p, struct ifile *f)           /* as SGI's: the age goes behind the password */
+{
+#define S_(x) ((x) ? (x) : "")
+    FILE *h;
+    if (!p || !p->pw_name) return -1;
+    h = host_of(f);
+    fprintf(h, "%s:%s", p->pw_name, S_(p->pw_passwd));
+    if (p->pw_age && *p->pw_age) fprintf(h, ",%s", p->pw_age);
+    if (p->pw_uid == -2) fprintf(h, ":-2"); else fprintf(h, ":%u", (unsigned)p->pw_uid);
+    if (p->pw_gid == -2) fprintf(h, ":-2"); else fprintf(h, ":%u", (unsigned)p->pw_gid);
+    fprintf(h, ":%s:%s:%s\n", S_(p->pw_gecos), S_(p->pw_dir), S_(p->pw_shell));
+    fflush(h);
+    SETERR();
+    sync_flags(f, h);
+    return ferror(h);
+#undef S_
+}
+struct spwd *irix_fgetspent(struct ifile *f) { FILE *h = host_of(f); struct spwd *r = fgetspent(h); sync_flags(f, h); return r; }
+int irix_putspent(const struct spwd *p, struct ifile *f) { FILE *h = host_of(f); int r = putspent(p, h); fflush(h); SETERR(); sync_flags(f, h); return r; }
+struct group *irix_fgetgrent(struct ifile *f) { FILE *h = host_of(f); struct group *r = fgetgrent(h); sync_flags(f, h); return r; }
 void irix_setpwent(void) { setpwent(); }
 void irix_endpwent(void) { endpwent(); }
 int _getpwent_no_shadow, _getpwent_no_yp, _pw_stayopen;     /* switches of the IRIX getpwent; nothing to switch here */
@@ -1531,6 +1564,8 @@ int irix_sigrelse(int i) { sigset_t s; sigemptyset(&s); sigaddset(&s, sig_host(i
 int irix_sigignore(int i) { return sig_set(i, (void (*)(int))1L, 1) == (void (*)(int))-1L ? -1 : 0; }
 int irix_killpg(int pg, int i) { return killpg(pg, sig_host(i)); }
 
+#include "irixlibc_proc.inc"
+#include "irixlibc_small.inc"
 #include "irixlibc_term.inc"
 #include "irixlibc_sys.inc"
 #include "irixlibc_calls.inc"

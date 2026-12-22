@@ -10,8 +10,9 @@ import os
 import struct
 import sys
 
-LOW, HIGH, STEP = 0x14000000, 0x3e000000, 0x100000      # clear of the original addresses (programs 0x10000000, libraries below and at 0x3ff...), which
+LOW, HIGH, STEP = 0x14000000, 0x54000000, 0x10000       # clear of the original addresses (programs 0x10000000, libraries below and at 0x3ff...), which
                                                             # the lifter takes for code addresses to translate
+KEEP = (0x3e000000, 0x2100000)                              # IRIX's own area around 0x3ff00000: nothing goes there
 PTR_TAGS = {3, 4, 5, 6, 7, 12, 13, 17, 23, 25, 26, 32, 0x6ffffef5, 0x6ffffff0, 0x6ffffffc, 0x6ffffffe}
 
 
@@ -100,7 +101,7 @@ def main():
                 slots.pop(n, None)
                 need = (size + size // 4 + STEP - 1) & -STEP   # room to grow
                 a = LOW
-                for s, z in sorted(slots.values()):
+                for s, z in sorted([*slots.values(), KEEP]):
                     if a + need <= s:
                         break
                     a = max(a, s + z)
