@@ -1,0 +1,277 @@
+SCREEN-SAVER, SGI's extension for saver programs: haven and xlock -besaver register for a screen and are told when to
+start and stop, instead of the server blanking it.  From the original Xsgi; test: MFBX/tests/sgi_saver.py
+
+diff --git a/Xext/meson.build b/Xext/meson.build
+index 0600fe9..349b621 100644
+--- a/Xext/meson.build
++++ b/Xext/meson.build
+@@ -1,6 +1,7 @@
+ srcs_xext = [
+     'bigreq.c',
+     'geext.c',
++    'sgisaver.c',
+     'shape.c',
+     'sleepuntil.c',
+     'sync.c',
+diff --git a/include/extinit.h b/include/extinit.h
+index 46081ad..60b7785 100644
+--- a/include/extinit.h
++++ b/include/extinit.h
+@@ -161,4 +161,7 @@ extern void dri3_extension_init(void);
+ #include "presentext.h"
+ #endif
+ 
++extern _X_EXPORT Bool noSGISaverExtension;
++extern void SGISaverExtensionInit(void);
++
+ #endif
+diff --git a/mi/miinitext.c b/mi/miinitext.c
+index 2e4aba5..8f38162 100644
+--- a/mi/miinitext.c
++++ b/mi/miinitext.c
+@@ -142,6 +142,7 @@ static const ExtensionModule staticExtensions[] = {
+ #ifdef DAMAGE
+     {DamageExtensionInit, "DAMAGE", &noDamageExtension},
+ #endif
++    {SGISaverExtensionInit, "SCREEN-SAVER", &noSGISaverExtension},
+ #ifdef SCREENSAVER
+     {ScreenSaverExtensionInit, "MIT-SCREEN-SAVER", &noScreenSaverExtension},
+ #endif
+diff --git a/os/utils.c b/os/utils.c
+index 8ac35ca..0bfd152 100644
+--- a/os/utils.c
++++ b/os/utils.c
+@@ -163,6 +163,7 @@ Bool noXFree86DRIExtension = FALSE;
+ Bool noXFree86VidModeExtension = FALSE;
+ #endif
+ Bool noSGIvcExtension = FALSE;
++Bool noSGISaverExtension = FALSE;
+ Bool noXFixesExtension = FALSE;
+ #ifdef PANORAMIX
+ /* Xinerama is disabled by default unless enabled via +xinerama */
+diff --git a/Xext/sgisaver.c b/Xext/sgisaver.c
+new file mode 100644
+index 0000000..12a73c6
+--- /dev/null
++++ b/Xext/sgisaver.c
+@@ -0,0 +1,220 @@
++/*
++ * SCREEN-SAVER, SGI's extension for screen saver programs (haven, xlock -besaver).
++ *
++ * One client per screen registers as the saver.  From then on the server does not blank that screen: it sends the client
++ * an event when it would have, and another one when there is input again.  When the client unregisters or goes away, the
++ * server's own blanking is back.
++ *
++ * Follows the original server (Xsgi of IRIX 6.5): ScreenSaverExtensionInit and the functions at 0x100a6418-0x100a6c28.
++ * One difference: its version reply had the version where the reply length belongs, which no client can read.
++ */
++#ifdef HAVE_DIX_CONFIG_H
++#include <dix-config.h>
++#endif
++
++#include <string.h>
++#include <X11/X.h>
++#include <X11/Xproto.h>
++#include "misc.h"
++#include "os.h"
++#include "dixstruct.h"
++#include "extnsionst.h"
++#include "resource.h"
++#include "scrnintstr.h"
++#include "windowstr.h"
++#include "swaprep.h"
++#include "extinit.h"
++
++#define SAVER_NAME "SCREEN-SAVER"
++#define SAVER_EVENTS 2                  /* event base + SCREEN_SAVER_ON: start, + SCREEN_SAVER_OFF: stop */
++
++enum { X_SaverQueryVersion = 0, X_SaverEnable, X_SaverDisable };
++
++typedef struct {
++    CARD8 reqType;
++    CARD8 minor;
++    CARD16 length;
++    CARD32 screen;
++} xSaverReq;
++
++typedef struct {
++    BYTE type;
++    BYTE status;
++    CARD16 sequenceNumber;
++    CARD32 length;
++    CARD16 major, minor;
++    CARD32 pad[5];
++} xSaverReply;
++
++typedef struct {
++    BYTE type;
++    BYTE pad0;
++    CARD16 sequenceNumber;
++    CARD32 screen;
++    CARD32 pad[6];
++} xSaverEvent;
++
++static struct {
++    ClientPtr client;                   /* the saver of this screen, or NULL */
++    XID id;                             /* tells us when the client goes away */
++    SaveScreenProcPtr SaveScreen;       /* the server's own blanking */
++} savers[MAXSCREENS];
++
++static int saver_event;
++static RESTYPE saver_type;
++
++static Bool
++saver_disable(ClientPtr client, int n)
++{
++    ScreenPtr pScreen;
++    XID id;
++
++    if (n < 0 || n >= screenInfo.numScreens || !client || savers[n].client != client)
++        return FALSE;
++    pScreen = screenInfo.screens[n];
++    pScreen->SaveScreen = savers[n].SaveScreen;
++    id = savers[n].id;
++    memset(&savers[n], 0, sizeof savers[n]);
++    if (id)
++        FreeResource(id, saver_type);
++    if (screenIsSaved == SCREEN_SAVER_ON)
++        (*pScreen->SaveScreen) (pScreen, SCREEN_SAVER_ON);
++    return TRUE;
++}
++
++static int
++saver_gone(void *value, XID id)
++{
++    int n = ((ScreenPtr) value)->myNum;
++
++    savers[n].id = 0;
++    saver_disable(savers[n].client, n);
++    return Success;
++}
++
++static Bool
++saver_notify(ScreenPtr pScreen, int what)
++{
++    ClientPtr client = savers[pScreen->myNum].client;
++    xSaverEvent ev = {
++        .type = saver_event + what,
++        .sequenceNumber = client->sequence,
++        .screen = pScreen->myNum
++    };
++
++    WriteEventsToClient(client, 1, (xEvent *) &ev);
++    if (client->noClientException != Success) {
++        saver_disable(client, pScreen->myNum);
++        return FALSE;
++    }
++    return TRUE;
++}
++
++static Bool
++saver_save_screen(ScreenPtr pScreen, int on)
++{
++    switch (on) {
++    case SCREEN_SAVER_ON:
++    case SCREEN_SAVER_OFF:
++        return saver_notify(pScreen, on);
++    case SCREEN_SAVER_FORCER:           /* resets the idle time in today's servers */
++        return (*savers[pScreen->myNum].SaveScreen) (pScreen, on);
++    default:
++        return FALSE;
++    }
++}
++
++static Bool
++saver_enable(ClientPtr client, int n)
++{
++    ScreenPtr pScreen;
++    XID id;
++
++    if (n < 0 || n >= screenInfo.numScreens || savers[n].client)
++        return FALSE;
++    pScreen = screenInfo.screens[n];
++    id = FakeClientID(client->index);
++    if (!AddResource(id, saver_type, pScreen))
++        return FALSE;
++    savers[n].id = id;
++    savers[n].client = client;
++    savers[n].SaveScreen = pScreen->SaveScreen;
++    if (screenIsSaved == SCREEN_SAVER_ON) {     /* blank already: over to the new saver */
++        (*pScreen->SaveScreen) (pScreen, SCREEN_SAVER_OFF);
++        if (!saver_notify(pScreen, SCREEN_SAVER_ON))
++            return TRUE;
++    }
++    pScreen->SaveScreen = saver_save_screen;
++    return TRUE;
++}
++
++static int
++ProcSGISaverDispatch(ClientPtr client)
++{
++    REQUEST(xSaverReq);
++    xSaverReply rep = { .type = X_Reply, .sequenceNumber = client->sequence };
++
++    switch (stuff->minor) {
++    case X_SaverQueryVersion:
++        REQUEST_SIZE_MATCH(xReq);
++        rep.major = 1;
++        rep.minor = 0;
++        break;
++    case X_SaverEnable:
++        REQUEST_SIZE_MATCH(xSaverReq);
++        rep.status = saver_enable(client, (int) stuff->screen);
++        break;
++    case X_SaverDisable:
++        REQUEST_SIZE_MATCH(xSaverReq);
++        rep.status = saver_disable(client, (int) stuff->screen);
++        break;
++    default:
++        return BadRequest;
++    }
++    if (client->swapped) {
++        swaps(&rep.sequenceNumber);
++        swaps(&rep.major);
++        swaps(&rep.minor);
++    }
++    WriteToClient(client, sizeof rep, &rep);
++    return Success;
++}
++
++static int
++SProcSGISaverDispatch(ClientPtr client)
++{
++    REQUEST(xSaverReq);
++
++    swaps(&stuff->length);
++    if (stuff->minor == X_SaverEnable || stuff->minor == X_SaverDisable) {
++        REQUEST_SIZE_MATCH(xSaverReq);
++        swapl(&stuff->screen);
++    }
++    return ProcSGISaverDispatch(client);
++}
++
++static void
++SSaverEvent(xSaverEvent *from, xSaverEvent *to)
++{
++    *to = *from;
++    swaps(&to->sequenceNumber);
++    swapl(&to->screen);
++}
++
++void
++SGISaverExtensionInit(void)
++{
++    ExtensionEntry *ext;
++    int i;
++
++    memset(savers, 0, sizeof savers);
++    saver_type = CreateNewResourceType(saver_gone, "SGIScreenSaver");
++    if (!saver_type)
++        return;
++    ext = AddExtension(SAVER_NAME, SAVER_EVENTS, 0, ProcSGISaverDispatch, SProcSGISaverDispatch, NULL, StandardMinorOpcode);
++    if (!ext)
++        return;
++    saver_event = ext->eventBase;
++    for (i = 0; i < SAVER_EVENTS; i++)
++        EventSwapVector[saver_event + i] = (EventSwapPtr) SSaverEvent;
++}
