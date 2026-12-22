@@ -1,0 +1,307 @@
+--- a/glamor/glamor_mfbx.c
++++ b/glamor/glamor_mfbx.c
+@@ -10,13 +10,19 @@
+ #include <X11/Xatom.h>
+ 
+ enum { UNDER, IMAGE, OVERLAY, POPUP, PLANES };
++#define ROWS 256
+ typedef struct {
+     ScreenPtr screen;
+     PixmapPtr planes[PLANES], mask;
++    /* Every window outside the image plane is shown through its own colormap,
++     * as on hardware with several of them: tables[] holds for each pixel of a
++     * plane which row of the palette it goes through. Row 0 is no colormap. */
++    PixmapPtr tables[PLANES];
+     DamagePtr damage[PLANES];
+     VisualID visuals[PLANES];
+-    ColormapPtr maps[PLANES];
+-    uint32_t palette[PLANES][256];
++    ColormapPtr maps[ROWS];
++    uint32_t palette[ROWS][256];
++    Bool palette_dirty;
+     Bool dirty, clips, close_wrapped, debug_scanout;
+     unsigned debug_frames;
+     XID capture_id;
+@@ -29,6 +35,7 @@
+     CreateWindowProcPtr create_window;
+     SetWindowPixmapProcPtr set_pixmap;
+     CopyWindowProcPtr copy_window;
++    ChangeWindowAttributesProcPtr change_attributes;
+     ClipNotifyProcPtr clip_notify;
+     CreateColormapProcPtr create_colormap;
+     InstallColormapProcPtr install_colormap;
+@@ -68,17 +75,42 @@
+     for(i=0;i<PLANES;i++) if(i!=IMAGE && c->pVisual->vid==m->visuals[i]) return i;
+     return -1;
+ }
+-static void refresh(MfbxScreen *m,int layer)
++static void refresh(MfbxScreen *m,int row)
+ {
+     int i;
+     for(i=0;i<256;i++) {
+         Pixel pixel=i; xrgb rgb;
+-        if(m->maps[layer]) {
+-            QueryColors(m->maps[layer],1,&pixel,&rgb,serverClient);
+-            m->palette[layer][i]=((rgb.red>>8)<<16)|((rgb.green>>8)<<8)|(rgb.blue>>8);
+-        } else m->palette[layer][i]=i?0xffffff:0;
++        if(m->maps[row]) {
++            QueryColors(m->maps[row],1,&pixel,&rgb,serverClient);
++            m->palette[row][i]=((rgb.red>>8)<<16)|((rgb.green>>8)<<8)|(rgb.blue>>8);
++        } else m->palette[row][i]=i?0xffffff:0;
+     }
+-    m->dirty=TRUE;
++    m->dirty=m->palette_dirty=TRUE;
++}
++/* the palette row of a colormap, 0 if it has none yet */
++static int find_row(MfbxScreen *m,ColormapPtr c)
++{
++    int i;
++    for(i=1;i<ROWS;i++) if(m->maps[i]==c) return i;
++    return 0;
++}
++static int window_row(MfbxScreen *m,WindowPtr w)
++{
++    ColormapPtr c=NULL;int row;
++    if(wColormap(w)==None ||
++       dixLookupResourceByType((void**)&c,wColormap(w),RT_COLORMAP,serverClient,DixGetAttrAccess)!=Success ||
++       !c || map_layer(c)<0) return 0;
++    row=find_row(m,c);
++    if(row) return row;
++    for(row=1;row<ROWS && m->maps[row];row++);
++    if(row==ROWS) return 0;
++    m->maps[row]=c;refresh(m,row);
++    return row;
++}
++static void drop_row(MfbxScreen *m,ColormapPtr c)
++{
++    int row=find_row(m,c);
++    if(row) { m->maps[row]=NULL;refresh(m,row);m->clips=TRUE; }
+ }
+ static Bool create_colormap(ColormapPtr c)
+ {
+@@ -104,7 +136,7 @@
+         c->pScreen->InstallColormap=install_colormap;
+         return;
+     }
+-    m->maps[layer]=c;refresh(m,layer);
++    /* nothing to install: each window has its own colormap already */
+ }
+ static void uninstall_colormap(ColormapPtr c)
+ {
+@@ -116,12 +148,11 @@
+         c->pScreen->UninstallColormap=uninstall_colormap;
+         return;
+     }
+-    if(m->maps[layer]==c) { m->maps[layer]=NULL;refresh(m,layer); }
+ }
+ static void destroy_colormap(ColormapPtr c)
+ {
+     MfbxScreen *m=mfbx(c->pScreen); int layer=map_layer(c);
+-    if(layer>=0 && m->maps[layer]==c) { m->maps[layer]=NULL;refresh(m,layer); }
++    if(layer>=0) drop_row(m,c);
+     if(m->destroy_colormap) {
+         c->pScreen->DestroyColormap=m->destroy_colormap;
+         c->pScreen->DestroyColormap(c);
+@@ -139,7 +170,8 @@
+         c->pScreen->StoreColors=store_colors;
+         return;
+     }
+-    if(m->maps[layer]==c)refresh(m,layer);
++    layer=find_row(m,c);
++    if(layer)refresh(m,layer);
+ }
+ static void publish_capture(MfbxScreen *m)
+ {
+@@ -244,6 +276,18 @@
+         w->drawable.pScreen->ClipNotify=clip_notify;
+     }
+ }
++static Bool change_attributes(WindowPtr w,unsigned long mask)
++{
++    ScreenPtr s=w->drawable.pScreen;MfbxScreen *m=mfbx(s);Bool result=TRUE;
++    if(mask & CWColormap)m->clips=m->dirty=TRUE;
++    if(m->change_attributes) {
++        s->ChangeWindowAttributes=m->change_attributes;
++        result=s->ChangeWindowAttributes(w,mask);
++        m->change_attributes=s->ChangeWindowAttributes;
++        s->ChangeWindowAttributes=change_attributes;
++    }
++    return result;
++}
+ static void copy_clips(WindowPtr w,RegionPtr clips)
+ {
+     WindowPtr child;
+@@ -280,16 +324,18 @@
+         rects[i].width=boxes[i].x2-boxes[i].x1;rects[i].height=boxes[i].y2-boxes[i].y1; }
+     gc->ops->PolyFillRect(&pix->drawable,gc,n,rects);free(rects);FreeScratchGC(gc);
+ }
+-static void cover(WindowPtr w,RegionPtr regions)
++static void cover(MfbxScreen *m,WindowPtr w,RegionPtr regions)
+ {
+     for(;w;w=w->nextSib) {
+         if(w->viewable && w->drawable.class==InputOutput) {
+             RegionRec border;int layer=window_layer(w);
+             RegionNull(&border);RegionSubtract(&border,&w->borderClip,&w->winSize);
+-            RegionUnion(&regions[layer],&regions[layer],&w->clipList);
+-            RegionUnion(&regions[layer],&regions[layer],&border);RegionUninit(&border);
++            RegionUnion(&border,&border,&w->clipList);
++            RegionUnion(&regions[layer],&regions[layer],&border);
++            if(layer!=IMAGE)fill(m->tables[layer],&border,window_row(m,w));
++            RegionUninit(&border);
+         }
+-        if(w->firstChild)cover(w->firstChild,regions);
++        if(w->firstChild)cover(m,w->firstChild,regions);
+     }
+ }
+ static void sweep(MfbxScreen *m)
+@@ -298,7 +344,7 @@
+     BoxRec bounds={0,0,m->width,m->height};
+     RegionInit(&whole,&bounds,1);RegionNull(&clear);
+     for(i=0;i<PLANES;i++)RegionNull(&regions[i]);
+-    cover(m->screen->root->firstChild,regions);
++    cover(m,m->screen->root->firstChild,regions);
+     for(i=0;i<PLANES;i++) {
+         if(i!=IMAGE) { RegionSubtract(&clear,&whole,&regions[i]);fill(m->planes[i],&clear,0); }
+         RegionUninit(&regions[i]);
+@@ -314,6 +360,7 @@
+     for(i=0;i<PLANES;i++) {
+         if(m->damage[i]) { DamageUnregister(m->damage[i]);DamageDestroy(m->damage[i]);m->damage[i]=NULL; }
+         if(m->planes[i]) { m->screen->DestroyPixmap(m->planes[i]);m->planes[i]=NULL; }
++        if(m->tables[i]) { m->screen->DestroyPixmap(m->tables[i]);m->tables[i]=NULL; }
+     }
+     if(m->mask) { m->screen->DestroyPixmap(m->mask);m->mask=NULL; }
+ }
+@@ -324,17 +371,21 @@
+ }
+ static Bool allocate_planes(MfbxScreen *m)
+ {
+-    ScreenPtr s=m->screen;PixmapPtr next[PLANES]={0},mask=NULL;int i;
++    ScreenPtr s=m->screen;PixmapPtr next[PLANES]={0},tables[PLANES]={0},mask=NULL;int i;
+     RegionRec whole;BoxRec box={0,0,s->width,s->height};
+     for(i=0;i<PLANES;i++) {
+         next[i]=s->CreatePixmap(s,s->width,s->height,i==IMAGE?s->rootDepth:8,GLAMOR_CREATE_NO_LARGE);
+         if(!next[i] || !plane_texture(next[i]))goto fail;
++        if(i==IMAGE)continue;
++        tables[i]=s->CreatePixmap(s,s->width,s->height,8,GLAMOR_CREATE_NO_LARGE);
++        if(!tables[i] || !plane_texture(tables[i]))goto fail;
+     }
+     mask=s->CreatePixmap(s,s->width,s->height,8,GLAMOR_CREATE_NO_LARGE);
+     if(!mask || !plane_texture(mask))goto fail;
+     RegionInit(&whole,&box,1);
+     for(i=0;i<PLANES;i++) {
+         fill(next[i],&whole,0);
++        if(tables[i])fill(tables[i],&whole,0);
+         if(m->planes[i]) {
+             GCPtr gc=GetScratchGC(next[i]->drawable.depth,s);
+             if(!gc) { RegionUninit(&whole);goto fail; }
+@@ -358,11 +409,12 @@
+         DamageRegister(&m->planes[i]->drawable,m->damage[i]);
+       }
+       if(oldmask)s->DestroyPixmap(oldmask);
++      for(i=0;i<PLANES;i++) { if(m->tables[i])s->DestroyPixmap(m->tables[i]);m->tables[i]=tables[i]; }
+     }
+     m->width=s->width;m->height=s->height;m->dirty=m->clips=TRUE;
+     return TRUE;
+ fail:
+-    for(i=0;i<PLANES;i++)if(next[i])s->DestroyPixmap(next[i]);
++    for(i=0;i<PLANES;i++) { if(next[i])s->DestroyPixmap(next[i]);if(tables[i])s->DestroyPixmap(tables[i]); }
+     if(mask)s->DestroyPixmap(mask);
+     return FALSE;
+ }
+@@ -376,13 +428,14 @@
+ static Bool init_compositor(MfbxScreen *m)
+ {
+     const char *vs="#version 130\nvoid main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2-1,0,1);}";
+-    const char *fs="#version 130\nuniform sampler2D imagePlane,underPlane,overlayPlane,popupPlane,maskPlane,palette;out vec4 color;"
+-        "vec3 pal(float v,int row){return texelFetch(palette,ivec2(int(floor(v*255+0.5)),row),0).rgb;}"
++    const char *fs="#version 130\nuniform sampler2D imagePlane,underPlane,overlayPlane,popupPlane,maskPlane,palette,underTable,overlayTable,popupTable;out vec4 color;"
++        "int idx(float v){return int(floor(v*255+0.5));}"
++        "vec3 pal(float v,sampler2D t){return texelFetch(palette,ivec2(idx(v),idx(texelFetch(t,ivec2(gl_FragCoord.xy),0).a)),0).rgb;}"
+         "void main(){ivec2 p=ivec2(gl_FragCoord.xy);vec3 c=texelFetch(imagePlane,p,0).rgb;"
+         "float u=texelFetch(underPlane,p,0).a,o=texelFetch(overlayPlane,p,0).a,q=texelFetch(popupPlane,p,0).a;"
+         "bool key=all(lessThan(abs(c-vec3(1,0,1)),vec3(0.001)));"
+-        "if((texelFetch(maskPlane,p,0).a>0||key)&&u>0)c=pal(u,0);else if(key)c=vec3(0);"
+-        "if(o>0)c=pal(o,2);if(q>0)c=pal(q,3);color=vec4(c,1);}";
++        "if((texelFetch(maskPlane,p,0).a>0||key)&&u>0)c=pal(u,underTable);else if(key)c=vec3(0);"
++        "if(o>0)c=pal(o,overlayTable);if(q>0)c=pal(q,popupTable);color=vec4(c,1);}";
+     GLuint v=compile_shader(GL_VERTEX_SHADER,vs),f=compile_shader(GL_FRAGMENT_SHADER,fs);GLint ok;
+     if(!v || !f) { if(v)glDeleteShader(v);if(f)glDeleteShader(f);return FALSE; }
+     m->program=glCreateProgram();glAttachShader(m->program,v);glAttachShader(m->program,f);
+@@ -403,13 +456,16 @@
+         if (w->firstChild) debug_routes(m,w->firstChild);
+     }
+ }
++#define UNITS 9
+ static void compose(MfbxScreen *m)
+ {
+     ScreenPtr s=m->screen;PixmapPtr front=s->GetScreenPixmap(s);
+     glamor_pixmap_private *target=glamor_get_pixmap_private(front);
+-    GLint oldprogram,oldvao,oldfb,oldread,oldactive,viewport[4],binding[6],unpack;
++    GLint oldprogram,oldvao,oldfb,oldread,oldactive,viewport[4],binding[UNITS],unpack;
+     GLboolean blend,scissor,logic,color_mask[4];int i;
+-    static const char *names[]={"underPlane","imagePlane","overlayPlane","popupPlane","maskPlane","palette"};
++    static const char *names[]={"underPlane","imagePlane","overlayPlane","popupPlane","maskPlane","palette",
++        "underTable","overlayTable","popupTable"};
++    static const int table_plane[]={UNDER,OVERLAY,POPUP};
+     if(!target || !target->fbo || !target->fbo->fb)return;
+     if(m->clips)sweep(m);
+     glamor_make_current(glamor_get_screen_private(s));
+@@ -418,18 +474,22 @@
+     glGetIntegerv(GL_ACTIVE_TEXTURE,&oldactive);glGetIntegerv(GL_VIEWPORT,viewport);
+     glGetIntegerv(GL_UNPACK_ALIGNMENT,&unpack);glGetBooleanv(GL_COLOR_WRITEMASK,color_mask);
+     blend=glIsEnabled(GL_BLEND);scissor=glIsEnabled(GL_SCISSOR_TEST);logic=glIsEnabled(GL_COLOR_LOGIC_OP);
+-    for(i=0;i<6;i++) { glActiveTexture(GL_TEXTURE0+i);glGetIntegerv(GL_TEXTURE_BINDING_2D,&binding[i]); }
++    for(i=0;i<UNITS;i++) { glActiveTexture(GL_TEXTURE0+i);glGetIntegerv(GL_TEXTURE_BINDING_2D,&binding[i]); }
+     glBindFramebuffer(GL_FRAMEBUFFER,target->fbo->fb);glViewport(0,0,m->width,m->height);
+     glDisable(GL_BLEND);glDisable(GL_SCISSOR_TEST);glDisable(GL_COLOR_LOGIC_OP);glColorMask(TRUE,TRUE,TRUE,TRUE);
+     glUseProgram(m->program);glBindVertexArray(m->vao);
+-    for(i=0;i<6;i++) {
+-        GLuint texture=i<PLANES?plane_texture(m->planes[i]):i==4?plane_texture(m->mask):m->palette_texture;
++    for(i=0;i<UNITS;i++) {
++        GLuint texture=i<PLANES?plane_texture(m->planes[i]):i==4?plane_texture(m->mask):
++                       i==5?m->palette_texture:plane_texture(m->tables[table_plane[i-6]]);
+         glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,texture);
+         glUniform1i(glGetUniformLocation(m->program,names[i]),i);
+     }
+-    glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+-    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,256,PLANES,0,GL_BGRA,GL_UNSIGNED_BYTE,m->palette);
+-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
++    if(m->palette_dirty) {
++        glActiveTexture(GL_TEXTURE0+5);glPixelStorei(GL_UNPACK_ALIGNMENT,4);
++        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,256,ROWS,0,GL_BGRA,GL_UNSIGNED_BYTE,m->palette);
++        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
++        m->palette_dirty=FALSE;
++    }
+     glDrawArrays(GL_TRIANGLES,0,3);
+     if(m->debug_scanout && m->debug_frames++<40) {
+         unsigned char pixel[4]={0}; GLenum error=glGetError();
+@@ -463,7 +523,7 @@
+     if(blend)glEnable(GL_BLEND);
+     if(scissor)glEnable(GL_SCISSOR_TEST);
+     if(logic)glEnable(GL_COLOR_LOGIC_OP);
+-    for(i=0;i<6;i++){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,binding[i]);}glActiveTexture(oldactive);
++    for(i=0;i<UNITS;i++){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,binding[i]);}glActiveTexture(oldactive);
+     for(i=0;i<PLANES;i++)DamageEmpty(m->damage[i]);
+     m->dirty=FALSE;
+     { RegionRec region;BoxRec box={0,0,m->width,m->height};RegionInit(&region,&box,1);
+@@ -518,6 +578,7 @@
+     glamor_make_current(glamor_get_screen_private(s));release_planes(m);
+     glDeleteProgram(m->program);glDeleteVertexArrays(1,&m->vao);glDeleteTextures(1,&m->palette_texture);
+     s->CreateScreenResources=m->resources;s->CreateWindow=m->create_window;s->SetWindowPixmap=m->set_pixmap;
++    s->ChangeWindowAttributes=m->change_attributes;
+     s->CopyWindow=m->copy_window;s->ClipNotify=m->clip_notify;s->CreateColormap=m->create_colormap;
+     s->InstallColormap=m->install_colormap;s->UninstallColormap=m->uninstall_colormap;
+     s->DestroyColormap=m->destroy_colormap;s->StoreColors=m->store_colors;s->BlockHandler=m->block;s->CloseScreen=original;
+@@ -566,10 +627,11 @@
+     glamor_make_current(glamor_get_screen_private(s));
+     if(!init_compositor(m)){free(m);return FALSE;}
+     dixSetPrivate(&s->devPrivates,&mfbx_key,m);
+-    for(i=0;i<PLANES;i++)refresh(m,i);
++    for(i=0;i<ROWS;i++)refresh(m,i);
+ #define WRAP(field,member,fn) do { m->member=s->field;s->field=fn; } while(0)
+     WRAP(CreateScreenResources,resources,resources);WRAP(CreateWindow,create_window,create_window);
+     WRAP(SetWindowPixmap,set_pixmap,set_pixmap);WRAP(CopyWindow,copy_window,copy_window);
++    WRAP(ChangeWindowAttributes,change_attributes,change_attributes);
+     WRAP(ClipNotify,clip_notify,clip_notify);WRAP(CreateColormap,create_colormap,create_colormap);
+     WRAP(InstallColormap,install_colormap,install_colormap);WRAP(UninstallColormap,uninstall_colormap,uninstall_colormap);
+     WRAP(DestroyColormap,destroy_colormap,destroy_colormap);WRAP(StoreColors,store_colors,store_colors);
