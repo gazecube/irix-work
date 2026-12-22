@@ -69,15 +69,17 @@ PROGS = {
     'syserrpanel': '/usr/sbin/syserrpanel',
     'chkconfig': '/sbin/chkconfig',
     'bsh': '/sbin/bsh',
+    'repaint-fm': '/usr/local/bin/repaint-fm',
 }
 WITH = {'sysmgr': ['ghinvMain', 'memdetail', 'gfxinfo']}
 # "menu": SGI's own Toolchest menu and what it starts that was never installed; files as they are, and links
 MENU = ['/usr/lib/X11/system.chestrc', '/usr/lib/X11/system.4Dwmrc', '/usr/sbin/winterm', '/usr/sbin/startconsole', '/usr/lib/desktop/togglexhost']
 LINKS = {'/usr/sbin/ipanel': '../../usr/sysadm/bin/ipanel', '/usr/sbin/SoftwareManager': 'swmgr', '/usr/bin/X11/xset': '../xset'}
 # built from source, not lifted
-SOURCE = {'gfxinfo': GFXINFO, 'bsh': '/home/nekron/opt/claude-work/bsh/fresh/bsh', 'chkconfig': '/home/nekron/opt/claude-work/n32/t/src/chkconfig'}
+SOURCE = {'repaint-fm': '/home/nekron/opt/claude-work/bin/repaint-fm', 'gfxinfo': GFXINFO, 'bsh': '/home/nekron/opt/claude-work/bsh/fresh/bsh', 'chkconfig': '/home/nekron/opt/claude-work/n32/t/src/chkconfig'}
 BY_NAME = {
     'libwioutil.so.1': ['libfile.so.1', 'libhttp.so.1', 'libftp.so.1'],
+    'libdmedia.so.1': ['libaudioconvert.so', 'libaudiorateconv.so'],
     'libifl.so': ['libifl%s.so' % f for f in ('GIF', 'JFIF', 'PNG', 'SGI', 'TIFF', 'XBM', 'XPM', 'BMP', 'PPM')],
 }
 
