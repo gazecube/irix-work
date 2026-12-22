@@ -16,6 +16,7 @@
 #include <dirent.h>
 #include <malloc.h>
 #include <sys/mman.h>
+#include <pthread.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>

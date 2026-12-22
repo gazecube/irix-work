@@ -341,3 +341,18 @@ void irix_get_myaddress(uintptr_t a)
     get_myaddress((void *)&h);
     sa_out(a, &n, &h, 16);
 }
+
+/* ---- the PRDA ----
+ * A page at 0x200000 that the kernel gives every IRIX process: its number and a few more facts (struct prda_sys, <sys/prctl.h>),
+ * and room for SGI's libraries behind them.  IRIS GL reads the process number there, libfpe its own part.  Members of a share
+ * group share it here; on IRIX each has its own. */
+#define PRDA_AT 0x200000ul
+#define PRDA_PID (*(volatile int *)(PRDA_AT + 0xe00))
+#define PRDA_RPID (*(volatile int *)(PRDA_AT + 0xe40))
+static void prda_pid(void) { PRDA_PID = PRDA_RPID = getpid(); }
+static void __attribute__((constructor(101))) prda_init(void)
+{
+    if (mmap((void *)PRDA_AT, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != (void *)PRDA_AT) return;
+    prda_pid();
+    pthread_atfork(0, 0, prda_pid);
+}

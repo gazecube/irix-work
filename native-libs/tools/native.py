@@ -67,6 +67,8 @@ SPECIAL = {
     'libCsup.so': {'name': 'Csup', 'headers': [], 'lifted': []},
     # reads the tags of programs, of which there are now two kinds
     'libimdFtrDB.so': {'args': ['--replace', '_imdFtrGetElf32Tag=lift_elf_tag']},
+    # wants to know which MIPS chip this is, and ends the program if it cannot find out; the inventory has only what is there
+    'libfpe.so': {'rename': {'getinvent_r': 'lift_fpe_getinvent_r'}},
     # is the screen saver an N32 or an O32 program?
     'bin/haven': {'args': ['--replace', '0x10003bbc=lift_elf_n32']},
 }
@@ -341,7 +343,7 @@ class Item:
         # what the modules that a program opens by name call in the program itself (screensaver: setSaver)
         own = {s['name'] for s in self.elf.dynsyms if s['shndx']}
         shown = sorted(own & {s['name'] for m in inst.BY_NAME.get(self.name, []) if self.prog and m in items for s in items[m].elf.dynsyms if not s['shndx']})
-        d, key = self.dir, digest(self.key, [n for n in shimdefs.split()], RPATH, self.needed, LOWSTACK, TAG, sorted(libc_names()), shown)
+        d, key = self.dir, digest(self.key, [n for n in shimdefs.split()], RPATH, self.needed, LOWSTACK, TAG, sorted(libc_names()), shown, sorted(self.sp.get('rename', {}).items()))
         if fresh(d / 'linked', key, self.out):
             self.missing = (d / 'missing').read_text().split() if (d / 'missing').exists() else []
             return False
@@ -349,8 +351,9 @@ class Item:
             # the object's libc calls go to the layer's functions
             und = set(run(['nm', '-u', d / 'all.o'], log).stdout.split()) - {'U', 'w'}
             shim = set(shimdefs.split())
-            pairs = ['%s irix_%s' % (u, u) for u in sorted(und & shim)]
-            pairs += ['%s %s%s' % (u, 'irix_' if u[1:] in shim else '', u[1:]) for u in sorted(und - shim)
+            other = self.sp.get('rename', {})
+            pairs = ['%s %s' % (u, other.get(u, 'irix_' + u)) for u in sorted(und & (shim | set(other)))]
+            pairs += ['%s %s%s' % (u, 'irix_' if u[1:] in shim else '', u[1:]) for u in sorted(und - shim - set(other))
                       if re.fullmatch(r'_[a-z]\w+', u) and u not in libc_names() and (u[1:] in shim or u[1:] in libc_names())] if 'headers' not in self.sp else []
             (d / 'libc.map').write_text(''.join(p + '\n' for p in pairs))
             obj, extra = d / 'renamed.o', []
