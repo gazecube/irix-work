@@ -47,6 +47,26 @@ int cap_set_proc_flags(int f) { (void)f; return 0; }
 /* array sessions and projects: every process is in session 0, project 0 "sysadm" */
 long long getash(void) { return 0; }
 long long getprid(void) { return 0; }
+/* The IRIX kernel personality has array sessions; elsewhere there is only the one, and a program that logs people in goes on. */
+static int session_call(long r) { if (r == -1 && errno == ENOSYS) errno = 0, r = 0; SETERR(); return (int)r; }
+int newarraysess(void) { return session_call(syscall(IRIX_NR_newarraysess, 0)); }
+int setprid(long long prid) { static const long long mine = -1; return session_call(syscall(IRIX_NR_setprid, &mine, &prid)); }
+/* the first project that /etc/project names for a user, by its number in /etc/projid; the system's default is 0 */
+long long getdfltprojuser(const char *user)
+{
+    char line[1024], name[256] = "";
+    long long id = 0;
+    FILE *f = user ? fopen("/etc/project", "r") : 0;
+    size_t n = user ? strlen(user) : 0;
+    while (f && fgets(line, sizeof line, f))
+        if (*line != '#' && !strncmp(line, user, n) && line[n] == ':' && sscanf(line + n + 1, "%255[^,: \n]", name) == 1) break;
+    if (f) fclose(f);
+    if (!*name || !(f = fopen("/etc/projid", "r"))) return 0;
+    for (n = strlen(name); fgets(line, sizeof line, f); )
+        if (*line != '#' && !strncmp(line, name, n) && line[n] == ':') { id = strtoll(line + n + 1, 0, 10); break; }
+    fclose(f);
+    return id;
+}
 int getspinfo(void *i) { (void)i; errno = ENOSYS; SETERR(); return -1; }
 int projname(long long prid, char *b, int n) { (void)prid; if (b && n > 0) { snprintf(b, (size_t)n, "sysadm"); lm_raw(b, (long)strlen(b) + 1); } return 6; }
 int _oserror(void) { return oserror(); }
@@ -150,3 +170,14 @@ struct fpe_inv *lift_fpe_getinvent_r(void *s)
 
 /* the audit trail (sat), which is not installed: what IRIX says then */
 int satsetid(int id) { (void)id; setoserror(ENOSYS); return -1; }
+int satvwrite(int type, int outcome, const char *fmt, ...) { (void)type; (void)outcome; (void)fmt; setoserror(ENOSYS); return -1; }
+/* Who logged in, and who failed to.  Without the trail it goes to the system log, which IRIX's version falls back to as well. */
+int ia_audit(const char *prog, const char *user, int ok, const char *why, ...)
+{
+    extern void syslog(int, const char *, ...);
+    syslog((4 << 3) | (ok ? 6 : 5), "%s|%c|%s|%s", prog ? prog : "?", ok ? '+' : '-', user && *user ? user : "???", why ? why : "");      /* LOG_AUTH */
+    return 0;
+}
+/* a login library of AFS, if there were one */
+void *__afs_getsym(const char *name) { (void)name; return 0; }
+int __afs_iskauth(void) { return 0; }

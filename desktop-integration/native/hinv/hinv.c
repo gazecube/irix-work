@@ -645,9 +645,41 @@ static void show_audio(void)
     fclose(f);
 }
 
+/* the serial ports with a chip behind them: the kernel makes ttyS files for more than there are */
+static int show_serial(void)
+{
+    char path[64], buf[32];
+    int i, n = 0;
+
+    for (i = 0; i < 32; ++i) {
+        snprintf(path, sizeof(path), "/sys/class/tty/ttyS%d/type", i);
+        if (read_file(path, buf, sizeof(buf)) == 0 && atoi(buf) > 0)
+            ++n;
+    }
+    if (n)
+        printf("On-board serial ports: %d\n", n);
+    return n;
+}
+
+/* The class names of IRIX 6.5's hinv.  Asking for one that this machine has nothing of is no mistake: as on IRIX,
+ * nothing is printed and the exit status is 1.  (The hardware page of the System Manager asks for all of them.) */
+static int irix_class(const char *name)
+{
+    static const char *const known[] = {
+        "processor", "disk", "memory", "serial", "parallel", "tape", "graphics", "network", "scsi", "audio", "iobd",
+        "video", "bus", "misc", "compression", "vscsi", "display", "unconnected scsi lun", "PCI card", "PCI no driver",
+        "prom", "IEEE1394", "rps", "tpu", NULL };
+    int i;
+
+    for (i = 0; known[i]; ++i)
+        if (!strcmp(name, known[i]))
+            return 1;
+    return 0;
+}
+
 static void usage(const char *p)
 {
-    fprintf(stderr, "usage: %s [-v] [-m] [-c processor|memory|disk|raid|network|graphics|audio]\n", p);
+    fprintf(stderr, "usage: %s [-v] [-m] [-c processor|memory|disk|raid|network|graphics|audio|serial]\n", p);
     exit(2);
 }
 
@@ -683,6 +715,8 @@ int main(int argc, char **argv)
         if (!strcmp(klass, "network")) { show_network(verbose); return 0; }
         if (!strcmp(klass, "graphics")) { show_graphics(verbose); return 0; }
         if (!strcmp(klass, "audio")) { show_audio(); return 0; }
+        if (!strcmp(klass, "serial")) return show_serial() ? 0 : 1;
+        if (irix_class(klass)) return 1;
         fprintf(stderr, "%s: unsupported class \"%s\"\n", argv[0], klass);
         return 1;
     }

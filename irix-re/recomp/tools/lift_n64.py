@@ -1604,8 +1604,11 @@ def swap_data(img):
                 unit = 8 if (8 in w or s['name'] == '.lit8') else 4 if 4 in w else 2 if 2 in w else 1 if 1 in w else 4
                 if not w and unit == 4 and any(img.width.get(a + k) for k in (1, 2, 3)):
                     unit = 1                      # something narrower starts inside this word: not a 32-bit value
-            unit = min(unit, 8 - (a % 8) if a % 8 else 8)
-            if unit == 4 and a % 4:
+            # What is not at an address for its size is not such a number: the names "x" and "y" behind "window" in XtStrings,
+            # single letters, which no rule above takes for text.
+            if unit == 8 and a % 8 == 4:
+                unit = 4
+            elif a % unit:
                 unit = 1
             if unit > 1 and i + unit <= n and not any(strs[i:i + unit]) and not any((a + k) in img.rel for k in range(1, unit)):
                 b[i:i + unit] = b[i:i + unit][::-1]

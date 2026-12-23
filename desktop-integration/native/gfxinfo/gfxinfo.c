@@ -174,7 +174,9 @@ static void show_link(int card)
     char s[64], w[16], ms[64], mw[16];
     if (card_file(card, "current_link_speed", s, sizeof(s)) || card_file(card, "current_link_width", w, sizeof(w)) || atoi(w) <= 0) return;
     printf("\tPCI Express x%s, %.*s GT/s", w, (int)strcspn(s, " "), s);
-    if (!card_file(card, "max_link_speed", ms, sizeof(ms)) && !card_file(card, "max_link_width", mw, sizeof(mw)) &&
+    if (card_file(card, "max_link_speed", ms, sizeof(ms))) ms[0] = 0;
+    if (atof(ms) < atof(s)) strcpy(ms, s);          /* noted before the driver switched a second generation card (Radeon HD 6770) up */
+    if (!card_file(card, "max_link_width", mw, sizeof(mw)) &&
         (strcmp(s, ms) || strcmp(w, mw)))
         printf(" (card: x%s, %.*s GT/s)", mw, (int)strcspn(ms, " "), ms);
     printf("\n");

@@ -4,6 +4,8 @@
  * must use the number given here, or change it here as well. */
 #ifndef IRIX_SYSCALLS_H
 #define IRIX_SYSCALLS_H
+#define IRIX_NR_newarraysess	1011		/* in the table for 64 bit programs only, so far */
+#define IRIX_NR_setprid		1018
 #define IRIX_NR_syssgi		1020
 #define IRIX_NR_sysmp		1021
 #define IRIX_NR_schedctl	1022
