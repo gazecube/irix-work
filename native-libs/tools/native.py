@@ -345,7 +345,7 @@ class Item:
         # what the modules that a program opens by name call in the program itself (screensaver: setSaver)
         own = {s['name'] for s in self.elf.dynsyms if s['shndx']}
         shown = sorted(own & {s['name'] for m in inst.BY_NAME.get(self.name, []) if self.prog and m in items for s in items[m].elf.dynsyms if not s['shndx']})
-        d, key = self.dir, digest(self.key, [n for n in shimdefs.split()], RPATH, self.needed, LOWSTACK, TAG, sorted(libc_names()), shown, sorted(self.sp.get('rename', {}).items()))
+        d, key = self.dir, digest(self.key, [n for n in shimdefs.split()], RPATH, self.needed, LOWSTACK, OWN_STRDUP, TAG, sorted(libc_names()), shown, sorted(self.sp.get('rename', {}).items()))
         if fresh(d / 'linked', key, self.out):
             self.missing = (d / 'missing').read_text().split() if (d / 'missing').exists() else []
             return False
@@ -368,7 +368,8 @@ class Item:
             have = {l.split()[-1] for l in run(['nm', '--defined-only', obj], log).stdout.splitlines()} if self.prog else set()
             mine = have & {'malloc', 'free', 'calloc', 'realloc', 'memalign', 'valloc', 'cfree', 'mallopt', 'mallinfo'}
             if mine:
-                must(['objcopy'] + [x for m in sorted(mine) for x in ('--redefine-sym', '%s=own_%s' % (m, m))] + [obj])
+                must(['objcopy'] + [x for m in sorted(mine) for x in ('--redefine-sym', '%s=own_%s' % (m, m))]
+                     + (['--redefine-sym', 'strdup=own_strdup'] if 'malloc' in mine else []) + [obj])
             if again:
                 (d / 'libc2.map').write_text(''.join(p + '\n' for p in again))
                 must(['objcopy', '--redefine-syms=%s' % (d / 'libc2.map'), obj])
@@ -382,7 +383,7 @@ class Item:
                 if 'main' not in syms:
                     raise Failed('has no main symbol')
                 body = ' '.join(t for n, t in (('__Argc', '__Argc = argc;'), ('__Argv', '__Argv = argv;'), ('__istart', 'lw___istart();')) if n in syms)
-                (d / 'start.c').write_text(LOWSTACK % body + program_tag(self.path))
+                (d / 'start.c').write_text(LOWSTACK % body + program_tag(self.path) + (OWN_STRDUP if 'malloc' in mine else ''))
                 must(['gcc', '-m32', '-fPIC', '-w', '-c', d / 'start.c', '-o', d / 'start.o'])
                 cmd = ['gcc', '-m32', '-Wl,--wrap=main', '-o', new, obj, d / 'start.o'] + self.flags(items)
                 if shown:
@@ -424,6 +425,12 @@ def program_tag(path):
 
 # IRIX's stack ends just below 2 GB; code takes the sign of an address for a flag (Xt resource tables on the stack).
 # main runs on a stack in that place.
+# strdup for a program with its own malloc: IRIX's would call that one, and the program gives the copy back to its own free
+OWN_STRDUP = """
+extern void *own_malloc(unsigned), *irix_memcpy(void *, const void *, unsigned);
+extern unsigned strlen(const char *);
+char *own_strdup(const char *s) { unsigned n = strlen(s) + 1; char *p = own_malloc(n); return p ? irix_memcpy(p, s, n) : p; }
+"""
 LOWSTACK = r'''#include <stddef.h>
 extern void *mmap(void *, size_t, int, int, int, long);
 extern int __real_main(int, char **, char **);

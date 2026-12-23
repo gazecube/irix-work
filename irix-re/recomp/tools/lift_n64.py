@@ -417,6 +417,7 @@ class Lifter:
         self.tagged = {i.rt for i in self.insns if i.op in (0x37, 0x23, 0x27, 0x21, 0x25, 0x22, 0x1a)} - {0, 28, 29}   # loaded from memory somewhere
         self.fixed = {}                        # callee-saved reg -> the one GOT load that defines it
         self.fixedsym = {}
+        self.symflow = {}
         self.at = addr                         # the instruction being written
         self.gpafter = self.gp_states()        # only for a function that borrows $gp as an ordinary register
         if self.gpafter is not None:
@@ -538,7 +539,74 @@ class Lifter:
         return self.const.get(reg) or self.fixed.get(reg)
 
     def symbol_in(self, reg):
-        return self.symreg.get(reg) or self.fixedsym.get(reg)
+        return self.symreg.get(reg) or self.fixedsym.get(reg) or self.symflow.get(self.at, {}).get(reg)
+
+    def sym_flow(self):
+        """Which imported function a callee-saved register holds, where it holds different things in turn: hypot and fabs
+        kept in registers for a loop, and the registers used for something else before or after.  A call through such a
+        register must know the function, or its floating-point arguments get lost.  -> {address: {register: name}}"""
+        img, e = self.img, self.img.elf
+        kept = (16, 17, 18, 19, 20, 21, 22, 23, 30)
+        move = lambda i: i.op == 0 and i.fn in (0x21, 0x25, 0x2d) and 0 in (i.rs, i.rt)
+        used = {i.rs for i in self.insns if i.op == 0 and i.fn in (8, 9)} | {i.rs or i.rt for i in self.insns if move(i) and i.rd == 25}
+        if not any(q in kept and q not in self.fixedsym for q in used):
+            return {}
+
+        def after(i, st):
+            if not i.w or is_control(i):
+                return st
+            if i.op in self.LD or 0x08 <= i.op <= 0x0f or i.op in (0x18, 0x19, 0x1a, 0x1b, 0x22, 0x26) or i.op == 0x11 and i.rs < 3:
+                dst = i.rt
+            elif i.op == 0:
+                dst = i.rd
+            else:
+                return st
+            if dst not in kept:
+                return st
+            name = None
+            if i.op == ldp() and i.rs == 28 and self.is_gp(i.addr) and img.got_lo <= e.gp + i.imm < img.got_hi:
+                kind, v = e.got_entry((e.gp + i.imm - img.got_lo) // PW)
+                if kind == 'global' and not v['shndx']:
+                    name = v['name']
+            elif move(i):
+                name = st.get(i.rs or i.rt)
+            if st.get(dst) == name:
+                return st
+            st = {q: n for q, n in st.items() if q != dst}
+            if name:
+                st[dst] = name
+            return st
+        before, todo = {self.addr: {}}, [self.addr]
+
+        def flow(a, st):
+            if a not in self.by:
+                return
+            old = before.get(a)
+            new = st if old is None else {q: n for q, n in old.items() if st.get(q) == n}      # only what is so on every way here
+            if new != old:
+                before[a] = new
+                todo.append(a)
+        while todo:
+            a = todo.pop()
+            i, st = self.by[a], before[a]
+            if not is_control(i):
+                flow(a + 4, after(i, st))
+                continue
+            d = self.by.get(a + 4)
+            out = after(d, st) if d else st
+            if d:
+                before[a + 4] = {q: n for q, n in before.get(a + 4, st).items() if st.get(q) == n}
+            if is_branch(i):
+                flow(btarget(i), out)
+                if not (i.op == 4 and i.rs == i.rt):
+                    flow(a + 8, st if is_likely(i) else out)
+            elif i.op == 0 and i.fn == 8:
+                if i.rs != 31:
+                    for t in img.inner.get(self.addr, ()):
+                        flow(t, out)
+            else:
+                flow(a + 8, out)
+        return before
 
     def t9_after(self, j):
         """The imported function that a branch leaves in $t9 by its delay slot, if that is a load from the GOT."""
@@ -1278,6 +1346,7 @@ class Lifter:
                 self.fixedsym[reg] = v['name']
             elif v['shndx'] and not img.in_text(v['value']):
                 self.fixed[reg] = (v['value'], True)
+        self.symflow = self.sym_flow()
         self.defs = defs
         self.labels = set(img.inner.get(self.addr, ()))
         self.sources = defaultdict(int)       # label -> branches that go there
@@ -1363,6 +1432,7 @@ class Lifter:
                 self.const = {}
                 self.symreg = {}
             elif i.op == 0 and i.fn == 9:        # jalr
+                self.at = i.addr
                 name = self.symbol_in(i.rs)
                 kk = self.K(i.rs)
                 tv = self.R(i.rs) if name or (kk and kk[1] and kk[0] in img.fstart) else 'XL(%s)' % self.R(i.rs)
@@ -1385,6 +1455,7 @@ class Lifter:
                 if i.rs == 31:
                     body.append('    %s %s' % (ds, self.ret()))
                 else:
+                    self.at = i.addr
                     name = self.symbol_in(i.rs)
                     cases = ''.join(' case 0x%xull: goto L_%x;' % (t, t) for t in sorted(img.inner.get(self.addr, ())))
                     body.append('    { uint64_t t_ = %s; %s switch (XO(t_)) {%s default: %s } }' % (
