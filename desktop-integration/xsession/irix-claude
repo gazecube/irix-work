@@ -20,7 +20,13 @@ import subprocess
 import sys
 import time
 
-from Xlib import X, Xatom, display, error
+try:
+    from Xlib import X, Xatom, display, error
+except ImportError:
+    # python-xlib is only needed for the titlebar: without it Claude still starts
+    bin_ = os.environ.get("IRIX_CLAUDE_BIN", "claude-desktop")
+    print("irix-claude: python-xlib is not installed: starting without the 4Dwm titlebar", file=sys.stderr)
+    os.execvp(bin_, [bin_] + sys.argv[1:])
 
 WM_CLASS = os.environ.get("IRIX_CLAUDE_WM_CLASS", "com.anthropic.Claude").lower()
 BIN = os.environ.get("IRIX_CLAUDE_BIN", "claude-desktop")

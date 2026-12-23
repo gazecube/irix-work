@@ -763,7 +763,8 @@ class Lifter:
     def outarg(self, k):
         if self.jumping:
             return 's%d' % k
-        return '*(uint64_t *)(uintptr_t)(r29 + %d)' % (8 * k) if self.dyn else '*(uint64_t *)(frame + %d)' % (8 * k)
+        # with a moving stack pointer the slot was filled as memory: often only its last four bytes (sw at +4), in the order of the marks
+        return 'lift_slot((uintptr_t)(r29 + %d))' % (8 * k) if self.dyn else '*(uint64_t *)(frame + %d)' % (8 * k)
 
     def second_result(self, body):
         """r3 after a call is the callee's when the code goes on to read it before writing it."""

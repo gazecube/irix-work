@@ -205,6 +205,14 @@ long tell(int fd) { return irix_lseek(fd, 0, SEEK_CUR); }
 int get_module_info(int index, void *info, size_t size) { return (int)syssgi(192 /* SGI_MODULE_INFO */, index, (long)info, size, 0, 0); }
 /* libsaNetwork: what comes after a successful yp_bind, which there is not (irixlibc64.c), and the exports file */
 struct timeval _ypserv_timeout = { 5, 0 };
+/* XDR over a file: glibc's reads its own FILE, and what the program hands over is IRIX's record of one (Xsgi's timing files).
+ * glibc keeps the function for old programs only, so it is found by its version. */
+void irix_xdrstdio_create(void *x, struct ifile *f, int op)
+{
+    static void (*real)(void *, FILE *, int);
+    if (!real && !(real = dlvsym(RTLD_DEFAULT, "xdrstdio_create", sizeof(void *) == 4 ? "GLIBC_2.0" : "GLIBC_2.2.5"))) abort();
+    real(x, host_of(f), op);
+}
 NOT_HERE(clnt_broadcast) NOT_HERE(xdr_ypdomain_wrap_string) NOT_HERE(xdr_ypreq_nokey) NOT_HERE(xdr_ypresp_master)
 NOT_HERE(setexportent) NOT_HERE(getexportent) NOT_HERE(addexportent) NOT_HERE(remexportent) NOT_HERE(endexportent) NOT_HERE(issubdir)
 NOT_HERE(_sgi_nl_error)
