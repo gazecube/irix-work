@@ -99,6 +99,7 @@ PROGS = {
     'chkconfig': '/sbin/chkconfig',
     'bsh': '/sbin/bsh',
     'repaint-fm': '/usr/local/bin/repaint-fm',
+    'iconkinds': '/usr/local/bin/iconkinds',
     'ewmhd': '/usr/local/bin/ewmhd',
     'xdnd-motif': '/usr/local/bin/xdnd-motif',
     'screenshot': '/usr/local/bin/screenshot',
@@ -113,7 +114,7 @@ LIBDIRS = ['/usr/lib32/internal', '/usr/lib32/savers/modules'] + ['/usr/sysadm/'
 MENU = ['/usr/lib/X11/system.chestrc', '/usr/lib/X11/system.4Dwmrc', '/usr/sbin/winterm', '/usr/sbin/startconsole', '/usr/lib/desktop/togglexhost']
 LINKS = {'/usr/sbin/ipanel': '../../usr/sysadm/bin/ipanel', '/usr/sbin/SoftwareManager': 'swmgr', '/usr/bin/X11/xset': '../xset'}
 # built from source, not lifted
-SOURCE = {'repaint-fm', 'ewmhd', 'xdnd-motif', 'screenshot', 'gfxinfo', 'bsh', 'chkconfig'}
+SOURCE = {'repaint-fm', 'iconkinds', 'ewmhd', 'xdnd-motif', 'screenshot', 'gfxinfo', 'bsh', 'chkconfig'}
 # files of this repository, as they are: path -> (source, mode)
 FILES = {'/usr/local/bin/sgi-session': ('desktop-integration/xsession/sgi-session', 0o755),
          '/etc/udev/rules.d/61-console.rules': ('desktop-integration/xsession/61-console.rules', 0o644),

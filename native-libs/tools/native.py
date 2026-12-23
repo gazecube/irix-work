@@ -456,11 +456,12 @@ def from_source():
         'chkconfig': ([SOURCE / 'eoe/cmd/chkconfig/chkconfig.c'], ['gcc', '-O2', '-w', '-std=gnu89', '-D_GNU_SOURCE', '-D_PATH_CONFIG="/etc/config"']),
         'gfxinfo': ([di / 'native/gfxinfo/gfxinfo.c'], ['gcc', '-O2', '-w', '-I/usr/include/libdrm']),
         'repaint-fm': ([di / 'xsession/repaint-fm.c'], ['gcc', '-O2', '-w']),
+        'iconkinds': ([di / 'xsession/iconkinds.c'], ['gcc', '-O2', '-w']),
         'ewmhd': ([di / 'ewmhd/ewmhd.c'], ['gcc', '-O2', '-w']),
         'screenshot': ([di / 'native/screenshot/screenshot.c'], ['gcc', '-O2', '-w']),
         'xdnd-motif': ([di / 'native/xdnd-motif/xdnd-motif.c'], ['gcc', '-O2', '-w']),
     }
-    ln = {'gfxinfo': ['-ldrm'], 'repaint-fm': ['-lX11'], 'ewmhd': ['-lX11'], 'screenshot': ['-lX11', '-lXext', '-lpng'], 'xdnd-motif': ['-lX11', '-lXfixes']}
+    ln = {'gfxinfo': ['-ldrm'], 'repaint-fm': ['-lX11'], 'iconkinds': ['-lX11', '-lXext'], 'ewmhd': ['-lX11'], 'screenshot': ['-lX11', '-lXext', '-lpng'], 'xdnd-motif': ['-lX11', '-lXfixes']}
     for n, (src, cmd) in jobs.items():
         if newer(BIN / n, *src):
             print('from source:', n, flush=True)
