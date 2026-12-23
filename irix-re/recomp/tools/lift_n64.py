@@ -417,12 +417,102 @@ class Lifter:
         self.tagged = {i.rt for i in self.insns if i.op in (0x37, 0x23, 0x27, 0x21, 0x25, 0x22, 0x1a)} - {0, 28, 29}   # loaded from memory somewhere
         self.fixed = {}                        # callee-saved reg -> the one GOT load that defines it
         self.fixedsym = {}
+        self.at = addr                         # the instruction being written
+        self.gpafter = self.gp_states()        # only for a function that borrows $gp as an ordinary register
+        if self.gpafter is not None:
+            self.tagged.add(28)
         self.fp = any(i.op in (0x11, 0x31, 0x35, 0x39, 0x3d) or (i.op == 0 and i.fn == 1 and i.rd) for i in self.insns)
 
     # ---- helpers ---------------------------------------------------------------------------
+    def gp_states(self):
+        """$gp is saved by the callee here, so the compiler may use it as one more register after saving it.  Follow
+        what it holds: 'g' the global pointer, 'l' a part of it, 'x' something else.  None: always the pointer."""
+        def dest(i):
+            if i.op == 0:
+                return i.rd
+            return i.rt if i.op in self.LD or 0x08 <= i.op <= 0x0f or i.op in (0x18, 0x19, 0x1a, 0x1b, 0x22, 0x26) or i.op == 0x11 and i.rs < 3 else 0
+        writes = [i for i in self.insns if dest(i) == 28]
+        if not writes:
+            return None
+        moved = lambda i, a, b: i.op == 0 and i.fn in (0x21, 0x25, 0x2d) and i.rd == a and sorted((i.rs, i.rt)) == sorted((b, 0))
+        copies = {q for q in range(1, 28) if any(dest(i) == q for i in self.insns)
+                  and all(moved(i, q, 28) for i in self.insns if dest(i) == q)}
+        slots = {i.imm for i in self.insns if i.op in self.ST and i.rs in (29, 30) and i.rt == 28}
+        slots -= {i.imm for i in self.insns if i.op in self.ST and i.rs in (29, 30) and i.rt != 28}
+        if self.K0_upper is None:
+            self.K0_upper = {}
+            last = {}
+            for i in self.insns:                                # the lui that an addiu completes
+                if i.op == 0x0f:
+                    last[i.rt] = i.immu << 16
+                elif i.op in (0x09, 0x19) and i.rs in last:
+                    self.K0_upper[i.addr] = (last[i.rs] + i.imm) & 0xffffffff
+
+        def after(i, st):
+            if dest(i) != 28:
+                return st
+            if i.op == 0x0f:
+                return 'l'
+            if i.op in (0x09, 0x19):
+                if i.rs == 28 and st == 'l':
+                    return 'l'
+                return 'g' if self.K0_upper.get(i.addr) == self.img.elf.gp & 0xffffffff and i.rs != 28 else 'x'
+            if i.op in self.LD and i.rs in (29, 30):
+                return 'g' if i.imm in good else 'x'
+            if i.op == 0 and i.fn in (0x21, 0x2d) and {i.rs, i.rt} & {25, 31}:
+                return 'g' if st == 'l' or 28 not in (i.rs, i.rt) and 0 not in (i.rs, i.rt) else 'x'
+            if any(moved(i, 28, q) for q in copies):
+                return 'g'
+            return 'x'
+        good = set(slots)
+        while True:
+            before = {self.addr: 'g'}
+            todo = [self.addr]
+
+            def flow(a, st):
+                if a in self.by and before.get(a) != st:
+                    new = st if a not in before else 'm'
+                    if before.get(a) != new:
+                        before[a] = new
+                        todo.append(a)
+            while todo:
+                a = todo.pop()
+                i, st = self.by[a], before[a]
+                if not is_control(i):
+                    flow(a + 4, after(i, st))
+                    continue
+                d = self.by.get(a + 4)
+                out = after(d, st) if d else st
+                if d:
+                    before[a + 4] = st if before.get(a + 4, st) == st else 'm'
+                if is_branch(i):
+                    flow(btarget(i), out)
+                    if not (i.op == 4 and i.rs == i.rt):
+                        flow(a + 8, st if is_likely(i) else out)
+                elif i.op == 0 and i.fn == 8:
+                    if i.rs != 31:
+                        for t in self.img.inner.get(self.addr, ()):
+                            flow(t, out)
+                else:
+                    flow(a + 8, out)
+            bad = {i.imm for i in self.insns if i.op in self.ST and i.rs in (29, 30) and i.rt == 28 and before.get(i.addr, 'g') != 'g'}
+            if not bad & good:
+                break
+            good -= bad
+        result = {i.addr: (before.get(i.addr, 'g'), after(i, before.get(i.addr, 'g'))) for i in self.insns}
+        return result if any(result[i.addr][1] == 'x' for i in writes) else None
+
+    K0_upper = None
+
+    def is_gp(self, addr):
+        """Is $gp the global pointer when this instruction starts?"""
+        return self.gpafter is None or self.gpafter[addr][0] == 'g'
+
     def R(self, n):
         if n == 0:
             return '0ull'
+        if n == 28 and self.gpafter is not None:
+            return 'r28'
         if n == 28:
             return self.img.addr_c(self.img.elf.gp)
         if n == 29:
@@ -444,7 +534,7 @@ class Lifter:
         if reg == 0:
             return (0, False)
         if reg == 28:
-            return (self.img.elf.gp, True)
+            return (self.img.elf.gp, True) if self.is_gp(self.at) else None
         return self.const.get(reg) or self.fixed.get(reg)
 
     def symbol_in(self, reg):
@@ -453,7 +543,7 @@ class Lifter:
     def t9_after(self, j):
         """The imported function that a branch leaves in $t9 by its delay slot, if that is a load from the GOT."""
         d, e = self.by.get(j.addr + 4), self.img.elf
-        if d is None or d.op not in (0x23, 0x37) or d.rt != 25 or d.rs != 28:
+        if d is None or d.op not in (0x23, 0x37) or d.rt != 25 or d.rs != 28 or not self.is_gp(d.addr):
             return None
         slot = (e.gp + d.imm - e.pltgot) // PW
         if not e.local_gotno <= slot < e.local_gotno + e.symtabno - e.gotsym:
@@ -464,6 +554,10 @@ class Lifter:
     def W(self, reg, expr, k=None):
         """Assignment to a register (writes to $zero, $gp and $sp are dropped)."""
         self.setk(reg, k)
+        if reg == 28 and self.gpafter is not None:
+            if self.gpafter[self.at][1] == 'g':                 # back to being the pointer
+                return 'r28 = %s; t28 = (0);' % self.img.addr_c(self.img.elf.gp)
+            return 'r28 = %s; t28 = 0;' % expr
         if reg in (0, 28):
             return None
         if reg == 29 and not self.dyn:
@@ -657,7 +751,7 @@ class Lifter:
             a = k[0] + i.imm
             if self.img.data_lo <= a < self.img.hi:
                 self.img.width[a].add(width)
-                if i.rs == 28:
+                if i.rs == 28 and self.gpafter is None:
                     return '(uintptr_t)(IMG + %d)' % (a - self.img.data_lo)
         return '(uintptr_t)(%s + %d)' % (self.R(i.rs), i.imm)
 
@@ -701,7 +795,7 @@ class Lifter:
                 st = st.replace(' t%d = 0;' % i.rt, '')      # the load set the tag
             return st
         ctype, width = self.ST[op]
-        if i.rt == 28 and i.rs == 29:
+        if i.rt == 28 and i.rs == 29 and self.gpafter is None:
             return None                        # saving $gp: it is a constant here
         if i.rs == 29 and width < 8 and 0 <= i.imm < 8 * VA_SLOTS and i.imm // 8 in self.outargs and i.imm % 8 + width == 8:
             v = self.R(i.rt)
@@ -748,6 +842,7 @@ class Lifter:
 
     # ---- one non-control instruction -------------------------------------------------------
     def stmt(self, i):
+        self.at = i.addr
         op, rs, rt, rd, sa, fn = i.op, i.rs, i.rt, i.rd, i.sa, i.fn
         R, W = self.R, self.W
         if i.w == 0:
@@ -948,15 +1043,45 @@ class Lifter:
         if img.elf.etype != 2 or not img.tlo - 0x8000 <= v < img.hi + 0x8000:
             return False
         inside = lambda a: img.tlo <= a < img.hi
-        for j in self.insns[(i.addr - self.addr) // 4 + 1:]:
-            if (j.op in self.LD or j.op in self.ST or j.op in (0x08, 0x09, 0x31, 0x35, 0x39, 0x3d)) and j.rs == i.rt:
-                return inside(v + j.imm)
-            if j.op == 0 and j.fn in (0x21, 0x2d) and i.rt in (j.rs, j.rt):
-                return v != 0x10000000 or img.data_lo < 0x10010000
-            if i.rt in (j.rs, j.rt) and (j.op == 0 or j.op in self.ST or j.op in BR or j.op == 0x0d):
-                return False
-            if (j.op == 0 and j.rd == i.rt) or (j.op in self.LD or 0x08 <= j.op <= 0x0f) and j.rt == i.rt:
-                return False
+        # Every way the code can go on from here counts: one may overwrite the register, another complete the address.
+        kills = lambda j: j.op == 0 and j.rd == i.rt or (j.op in self.LD or 0x08 <= j.op <= 0x0f) and j.rt == i.rt
+        todo, seen = [i.addr + 4], set()
+        before = self.by.get(i.addr - 4)
+        if before and is_branch(before):                        # in a delay slot itself
+            todo.append(btarget(before))
+            if is_likely(before) or before.op == 4 and before.rs == before.rt:
+                del todo[0]
+        elif before and before.op == 0 and before.fn == 8:
+            todo = sorted(img.inner.get(self.addr, ()))
+        while todo:
+            at, end = todo.pop(0), None
+            while at in self.by and at not in seen and at != end:
+                seen.add(at)
+                j = self.by[at]
+                at += 4
+                if (j.op in self.LD or j.op in self.ST or j.op in (0x08, 0x09, 0x31, 0x35, 0x39, 0x3d)) and j.rs == i.rt:
+                    if inside(v + j.imm):
+                        return True
+                    break
+                if j.op == 0 and j.fn in (0x21, 0x2d) and i.rt in (j.rs, j.rt):
+                    if v != 0x10000000 or img.data_lo < 0x10010000:
+                        return True
+                    break
+                if i.rt in (j.rs, j.rt) and (j.op == 0 or j.op in self.ST or j.op in BR or j.op == 0x0d) or kills(j):
+                    break
+                slot = self.by.get(at)
+                if j.op == 0 and j.fn == 8:                     # a return, or a switch: on to its cases
+                    end = at + 4
+                    if j.rs != 31 and not (slot and kills(slot)):
+                        todo += sorted(img.inner.get(self.addr, ()))
+                elif j.op == 3 or j.op == 0 and j.fn == 9 or is_bal(j):     # a call leaves only the saved registers
+                    if i.rt < 16 or i.rt in (24, 25):
+                        end = at + 4
+                elif is_branch(j):
+                    if not (slot and kills(slot)):
+                        todo.append(btarget(j))
+                    if j.op == 4 and j.rs == j.rt:              # b: always taken
+                        end = at + 4
         return False
 
     def sp_addr(self, i):
@@ -1113,7 +1238,7 @@ class Lifter:
         for i in insns:
             if i.rs != 29 or not 0 <= i.imm < lim:
                 continue
-            if i.op in self.ST and i.rt != 28:
+            if i.op in self.ST and (i.rt != 28 or self.gpafter is not None):
                 stored.add(i.imm // 8)
             elif i.op in self.LD or i.op in (0x31, 0x35, 0x39, 0x3d, 0x1a, 0x1b, 0x2c, 0x2d):
                 used.add(i.imm // 8)
@@ -1144,7 +1269,7 @@ class Lifter:
         e = img.elf
         for reg, dl in defs.items():
             i = dl[0]
-            if len(dl) != 1 or i.op != ldp() or i.rs != 28 or not (img.got_lo <= e.gp + i.imm < img.got_hi):
+            if len(dl) != 1 or i.op != ldp() or i.rs != 28 or not self.is_gp(i.addr) or not (img.got_lo <= e.gp + i.imm < img.got_hi):
                 continue
             kind, v = e.got_entry((e.gp + i.imm - img.got_lo) // PW)
             if kind == 'local':
@@ -1214,6 +1339,11 @@ class Lifter:
                 always = i.op in (0x04, 0x14) and i.rs == i.rt
                 ds = self.stmt(d) or ''
                 g = self.goto(btarget(i))
+                # A short loop that only looks at memory waits for somebody else: a chip, another process.  The compiler must read again.
+                if btarget(i) <= i.addr and i.addr - btarget(i) < 64:
+                    loop = [self.by[x] for x in range(btarget(i), i.addr + 8, 4) if x in self.by]
+                    if any(x.op in self.LD for x in loop) and not any(x.op in self.ST or x.op == 3 or x.op == 0 and x.fn in (8, 9) for x in loop):
+                        g = '{ __asm__ __volatile__("" ::: "memory"); %s }' % g
                 if always:
                     body.append('    %s %s' % (ds, g))
                     dead = True
@@ -1279,7 +1409,7 @@ class Lifter:
                 body.append('    goto N_%x; L_%x:; %s N_%x:;' % (d.addr, d.addr, s or '', d.addr))
         body.append('    ' + self.ret())
         out = [PROTO % self.name, '{']
-        out.append('    uint64_t ' + ', '.join('r%d = 0' % n for n in range(1, 32) if n not in (28, 29)) + ', lo = 0, hi = 0;')
+        out.append('    uint64_t ' + ', '.join('r%d = 0' % n for n in range(1, 32) if n not in (28, 29)) + (', r28 = %s' % self.img.addr_c(img.elf.gp) if self.gpafter is not None else '') + ', lo = 0, hi = 0;')
         out.append('    (void)lo; (void)hi; ' + ' '.join('r%d = a%d;' % (4 + k, k) for k in range(NARGS)))
         if self.addr in self.img.hooks:
             out.append('    %s(a0);' % self.img.hooks[self.addr])

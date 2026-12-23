@@ -715,6 +715,10 @@ void *irix_mmap64(void *a, size_t n, int prot, int fl, int fd, int64_t off)
         if (next + room > 0x7e000000) next = 0x68000000;
         a = (void *)next;
     }
+    if (fl & 0x40 && prot & 2 && fd >= 0) {                      /* MAP_AUTOGROW: a store behind the end makes the file longer.  Here it is long enough at once */
+        struct stat64 st;
+        if (!fstat64(fd, &st) && S_ISREG(st.st_mode) && st.st_size < off + (int64_t)n) (void)!ftruncate64(fd, off + (int64_t)n);
+    }
     p = mmap64(a, n, prot & 7, h, fd, off);
     SETERR();
     if (p == MAP_FAILED) return p;

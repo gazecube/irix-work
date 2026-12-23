@@ -22,3 +22,6 @@ Recovery rule:
 The first directly verified shared architecture is `main`: IRIX calls `InitWmGlobal`, consumes events with Xt, preprocesses active-menu events through `WmDispatchMenuEvent`, splits workspace/root events through `WmDispatchWsEvent`, client events through `WmDispatchClientEvent`, and only then calls `XtDispatchEvent`. This matches the classic mwm main-loop architecture while the IRIX binary contains additional SGI state handling.
 
 `tools/extract_exports.sh` produces the complete exported-text inventory from the original N32 executable. `tools/classify_symbols.py` compares that inventory against `upstream-motif/clients/mwm` without claiming a machine-code match from a source-name match alone.
+
+MWM_1_2_4_COMPARISON.md lists, for every function, what a comparison with an unstripped mwm 1.2.4 binary shows: shared and
+with the same calls, shared with different calls, or only in 4Dwm.

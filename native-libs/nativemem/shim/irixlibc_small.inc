@@ -147,3 +147,6 @@ struct fpe_inv *lift_fpe_getinvent_r(void *s)
     n = 0;
     return 0;
 }
+
+/* the audit trail (sat), which is not installed: what IRIX says then */
+int satsetid(int id) { (void)id; setoserror(ENOSYS); return -1; }

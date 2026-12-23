@@ -3,7 +3,8 @@
 
 /* ---- ndbm: a datum is { char *dptr; int dsize }, which N32 passes and returns in one register (lift_n64.py: 'q8').
  * The records are kept in memory and written to NAME.pag at the close, in a layout of our own: the only user is the
- * web browser's cache, which makes its files itself.  A file in IRIX's layout is not read. */
+ * web browser's cache, which makes its files itself.  A file in IRIX's layout (the X server's colour names) is read, but
+ * never written. */
 struct dbm_rec { struct dbm_rec *next; int klen, vlen; char *k, *v; };
 struct dbm_file { struct dbm_rec *rec, *walk; int dirty, wr, mode, fd; char *path; };
 #define DBM_MAGIC "irixdbm1"
@@ -24,6 +25,33 @@ static struct dbm_rec **dbm_at(struct dbm_file *f, const char *k, int n)
     while (*r && ((*r)->klen != n || memcmp((*r)->k, k, (size_t)n))) r = &(*r)->next;
     return r;
 }
+static void dbm_add(struct dbm_file *f, const char *k, int kn, const char *v, int vn)
+{
+    struct dbm_rec *r = calloc(1, sizeof *r);
+    r->klen = kn; r->vlen = vn;
+    r->k = malloc((size_t)kn + 1); r->v = malloc((size_t)vn + 1);
+    memcpy(r->k, k, (size_t)kn); memcpy(r->v, v, (size_t)vn);
+    r->next = f->rec; f->rec = r;
+}
+/* IRIX's layout: pages of 1024 bytes, each { short n, offset[n] } big-endian; the items are filled in from the end of the
+ * page, a key and its value in turn, and an item reaches from its offset to that of the one before. */
+static int dbm_irix(struct dbm_file *f)
+{
+    unsigned char b[1024];
+    int found = 0;
+    lseek(f->fd, 0, SEEK_SET);
+    while (read(f->fd, b, sizeof b) == (ssize_t)sizeof b) {
+        int n = b[0] << 8 | b[1], i, end = sizeof b;
+        if (n > 511 || n & 1) return found;
+        for (i = 0; i < n; i += 2) {
+            int k = b[2 * i + 2] << 8 | b[2 * i + 3], v = b[2 * i + 4] << 8 | b[2 * i + 5];
+            if (k > end || v > k || v < 2 * n + 2) return found;
+            dbm_add(f, (char *)b + k, end - k, (char *)b + v, k - v);
+            end = v; found = 1;
+        }
+    }
+    return found;
+}
 struct dbm_file *dbm_open(const char *name, int flags, int mode)
 {
     struct dbm_file *f = calloc(1, sizeof *f);
@@ -42,6 +70,8 @@ struct dbm_file *dbm_open(const char *name, int flags, int mode)
             if (read(f->fd, r->k, (size_t)n[0]) != n[0] || read(f->fd, r->v, (size_t)n[1]) != n[1]) { free(r->k); free(r->v); free(r); break; }
             r->next = f->rec; f->rec = r;
         }
+    else if (dbm_irix(f))
+        f->wr = 0;
     errno = 0;
     return f;
 }
