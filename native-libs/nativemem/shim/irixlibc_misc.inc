@@ -205,6 +205,24 @@ long tell(int fd) { return irix_lseek(fd, 0, SEEK_CUR); }
 int get_module_info(int index, void *info, size_t size) { return (int)syssgi(192 /* SGI_MODULE_INFO */, index, (long)info, size, 0, 0); }
 /* libsaNetwork: what comes after a successful yp_bind, which there is not (irixlibc64.c), and the exports file */
 struct timeval _ypserv_timeout = { 5, 0 };
+/* shmctl: other numbers and another record (sys/ipc.h, sys/shm.h).  Untranslated, IPC_STAT was Linux's SHM_UNLOCK: "fine", and the X server
+ * took every shared block for empty: no picture of any program came through MIT-SHM. */
+#include <sys/ipc.h>
+#include <sys/shm.h>
+int irix_shmctl(int id, int cmd, uintptr_t b)
+{
+    struct shmid_ds h; int r, w = sizeof(void *) == 8; memset(&h, 0, sizeof h);
+    if (cmd == 11 && b) { h.shm_perm.uid = LD4(b, &(lift_tag){0}); h.shm_perm.gid = LD4(b + 4, &(lift_tag){0}); h.shm_perm.mode = LD4(b + 16, &(lift_tag){0}); }
+    r = shmctl(id, cmd == 10 ? IPC_RMID : cmd == 11 ? IPC_SET : cmd == 12 ? IPC_STAT : cmd == 3 ? SHM_LOCK : cmd == 4 ? SHM_UNLOCK : -1, &h);
+    if (r < 0) { irix_errno = e_irix(errno); errno = 0; return -1; }
+    if (cmd == 12 && b) {
+        memset((void *)b, 0, w ? 200 : 112); if (!w) for (r = 0; r < 112; r += 4) ST4(b + r, 0, 0);
+        ST4(b, h.shm_perm.uid, 0); ST4(b + 4, h.shm_perm.gid, 0); ST4(b + 8, h.shm_perm.cuid, 0); ST4(b + 12, h.shm_perm.cgid, 0); ST4(b + 16, h.shm_perm.mode, 0);
+        if (w) { ST4(b + 32, h.shm_perm.__key, 0); ST4(b + 72, h.shm_segsz, 0); ST8(b + 80, h.shm_segsz, 0); ST4(b + 92, h.shm_lpid, 0); ST4(b + 96, h.shm_cpid, 0); ST8(b + 104, h.shm_nattch, 0); ST4(b + 120, h.shm_atime, 0); ST4(b + 136, h.shm_dtime, 0); ST4(b + 152, h.shm_ctime, 0); }
+        else { ST4(b + 24, h.shm_perm.__key, 0); ST4(b + 44, h.shm_segsz, 0); ST4(b + 56, h.shm_lpid, 0); ST4(b + 60, h.shm_cpid, 0); ST4(b + 64, h.shm_nattch, 0); ST4(b + 72, h.shm_atime, 0); ST4(b + 80, h.shm_dtime, 0); ST4(b + 88, h.shm_ctime, 0); }
+    }
+    return 0;
+}
 /* XDR over a file: glibc's reads its own FILE, and what the program hands over is IRIX's record of one (Xsgi's timing files).
  * glibc keeps the function for old programs only, so it is found by its version. */
 void irix_xdrstdio_create(void *x, struct ifile *f, int op)
