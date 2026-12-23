@@ -93,6 +93,8 @@ static inline uint64_t LD8(uintptr_t a, lift_tag *t)
         return LM64(a);
     return ((uint64_t)lm_half_get(a, s & 3, (s >> 4) & 3) << 32) | lm_half_get(a + 4, (s >> 2) & 3, (s >> 6) & 3);
 }
+/* an argument on the stack, as the caller's stores left it */
+static inline uint64_t lift_slot(uintptr_t a) { lift_tag t; return LD8(a, &t); }
 static inline void ST8(uintptr_t a, uint64_t v, lift_tag t)
 {
     unsigned s;
