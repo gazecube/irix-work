@@ -1433,13 +1433,25 @@ int pfmt(struct ifile *f, long flags, const char *fmt, ...)
 char *gettxt_irix_unused(void) { return 0; }
 
 /* ---- Time ---------------------------------------------------------------------------------------------------------- */
+/* SGI's own %KC: the date as date(1) prints it ("K" for keep: System V had that as %C, which is the century now) */
+static const char *keep_c(const char *f, char *b, size_t n)
+{
+    char *o = b;
+    if (!f || !strstr(f, "%KC")) return f;
+    while (*f && (size_t)(o - b) + 32 < n)
+        if (!strncmp(f, "%KC", 3)) { o = stpcpy(o, "%a %b %e %H:%M:%S %Z %Y"); f += 3; }
+        else { if (*f == '%' && f[1]) *o++ = *f++; *o++ = *f++; }
+    *o = 0;
+    return b;
+}
 int cftime(char *buf, const char *fmt, const long *clock)
 {
+    char k[256];
     time_t t = (time_t)*clock;
     const char *e = getenv("CFTIME");
-    return (int)strftime(buf, 128, fmt && *fmt ? fmt : e && *e ? e : "%a %b %e %H:%M:%S %Z %Y", localtime(&t));
+    return (int)strftime(buf, 128, fmt && *fmt ? keep_c(fmt, k, sizeof k) : e && *e ? keep_c(e, k, sizeof k) : "%a %b %e %H:%M:%S %Z %Y", localtime(&t));
 }
-int ascftime(char *buf, const char *fmt, const struct tm *tm) { return (int)strftime(buf, 128, fmt, tm); }
+int ascftime(char *buf, const char *fmt, const struct tm *tm) { char k[256]; return (int)strftime(buf, 128, keep_c(fmt, k, sizeof k), tm); }
 long irix_timezone;
 static void __attribute__((constructor)) tz_init(void) { tzset(); irix_timezone = timezone; }
 int BSDgettimeofday(void *t, void *tz) { return irix_gettimeofday(t, tz); }
