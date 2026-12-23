@@ -15,6 +15,8 @@ case $DISPLAY in *:*.*) ;; *) DISPLAY=$DISPLAY.0; export DISPLAY;; esac
 PATH=$PATH:/usr/sbin:/sbin:/usr/bin/X11; export PATH
 [ -r "$HOME/.Xresources" ] || { [ -r "$HOME/.Sgiresources" ] && xrdb -merge "$HOME/.Sgiresources"; }
 echo '*freezeOnConfig: false' | xrdb -merge
+# smooth scaling in fm: SGI's makeIconVisuals looks for window kinds only on an 8 bit desktop, and keeps a note that is already there
+[ -x /usr/local/bin/iconkinds ] && /usr/local/bin/iconkinds
 echo "`date`: Xsession.dt on $DISPLAY"
 /bin/bsh /var/X11/xdm/Xsession.dt
 echo "`date`: up"
