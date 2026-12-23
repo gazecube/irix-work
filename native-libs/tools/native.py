@@ -353,13 +353,25 @@ class Item:
             # the object's libc calls go to the layer's functions
             und = set(run(['nm', '-u', d / 'all.o'], log).stdout.split()) - {'U', 'w'}
             shim = set(shimdefs.split())
-            other = self.sp.get('rename', {})
+            other = {'sigsetjmp': '__sigsetjmp', '_setoserror': 'setoserror', **self.sp.get('rename', {})}
             pairs = ['%s %s' % (u, other.get(u, 'irix_' + u)) for u in sorted(und & (shim | set(other)))]
             pairs += ['%s %s%s' % (u, 'irix_' if u[1:] in shim else '', u[1:]) for u in sorted(und - shim - set(other))
                       if re.fullmatch(r'_[a-z]\w+', u) and u not in libc_names() and (u[1:] in shim or u[1:] in libc_names())] if 'headers' not in self.sp else []
+            first = {p.split()[1]: p for p in reversed(pairs)}      # sysconf and _sysconf become one: objcopy takes that in two steps only
+            again = [p for p in pairs if first[p.split()[1]] != p]
+            pairs = [p for p in pairs if p not in again]
             (d / 'libc.map').write_text(''.join(p + '\n' for p in pairs))
             obj, extra = d / 'renamed.o', []
             must(['objcopy', '--redefine-syms=%s' % (d / 'libc.map'), d / 'all.o', obj])
+            # A memory manager of its own (Xsgi) is for the program alone: under the names of libc the whole process would get it,
+            # the loader first of all, before the layer is ready.
+            have = {l.split()[-1] for l in run(['nm', '--defined-only', obj], log).stdout.splitlines()} if self.prog else set()
+            mine = have & {'malloc', 'free', 'calloc', 'realloc', 'memalign', 'valloc', 'cfree', 'mallopt', 'mallinfo'}
+            if mine:
+                must(['objcopy'] + [x for m in sorted(mine) for x in ('--redefine-sym', '%s=own_%s' % (m, m))] + [obj])
+            if again:
+                (d / 'libc2.map').write_text(''.join(p + '\n' for p in again))
+                must(['objcopy', '--redefine-syms=%s' % (d / 'libc2.map'), obj])
             if 'defsym' in self.sp:
                 a, b = self.sp['defsym']
                 must(['objcopy', '--redefine-sym', '%s=%s' % (a, b), obj])
