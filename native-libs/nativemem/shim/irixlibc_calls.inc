@@ -85,7 +85,7 @@ size_t irix_strftime(char *b, size_t n, const char *f, const int *t)
     z = h;
     mktime(&z);
     h.tm_gmtoff = z.tm_gmtoff; h.tm_zone = z.tm_zone;                   /* for %Z */
-    r = strftime(b, n, f, &h);
+    { char k[256]; r = strftime(b, n, keep_c(f, k, sizeof k), &h); }
     if (r) lm_raw(b, (long)r + 1);
     return r;
 }
