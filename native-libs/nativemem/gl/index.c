@@ -35,6 +35,7 @@ struct ci {                                 /* a colour index context; IRIS GL u
     Display *d;
     XVisualInfo vis;
     struct shown *windows, *w;              /* w: the current one */
+    int begun;
 };
 static struct ci *all, *cur;                /* cur: the current context, if it is one of ours */
 static float current_index = 1;
@@ -45,11 +46,11 @@ static int is_ci(const XVisualInfo *v) { return v && v->class == PseudoColor && 
 /* What a visual is for.  The planes above and below are listed in a property of the server, with their layer.  The 8-bit visuals
  * that are not listed are the ones for ordinary windows (MFBX: "solid"): IRIS GL looks for one with double buffering and one
  * without, so every second one says that it has none. */
+static struct { VisualID id; int layer, twice, clear; } known[16];
+static int count;
 static int purpose(Display *d, const XVisualInfo *v, int *twice)
 {
-    static struct { VisualID id; int layer, twice; } known[16];
-    static Display *of;
-    static int count;
+        static Display *of;
     int i;
     if (of != d) {
         Atom type, a = XInternAtom(d, "SERVER_OVERLAY_VISUALS", True);
@@ -63,9 +64,9 @@ static int purpose(Display *d, const XVisualInfo *v, int *twice)
         l = XGetVisualInfo(d, VisualScreenMask | VisualDepthMask | VisualClassMask, &want, &m);
         for (i = 0; i < m && count < 16; i++, count++) {
             known[count].id = l[i].visualid;
-            known[count].layer = known[count].twice = 0;
+            known[count].layer = known[count].twice = known[count].clear = 0;
             for (k = 0; k + 3 < n && p[k] != l[i].visualid; k += 4) ;
-            if (k + 3 < n) known[count].layer = (int)p[k + 3];
+            if (k + 3 < n) { known[count].layer = (int)p[k + 3]; known[count].clear = p[k + 1] == 1; }
             else known[count].twice = !(plain++ & 1);
         }
         if (p) XFree(p);
@@ -74,6 +75,15 @@ static int purpose(Display *d, const XVisualInfo *v, int *twice)
     for (i = 0; i < count && known[i].id != v->visualid; i++) ;
     *twice = i < count && known[i].twice;
     return i < count ? known[i].layer : 0;
+}
+
+/* has it a colour that lets through what is below? */
+static int purpose_clear(Display *d, const XVisualInfo *v)
+{
+    int i, twice;
+    purpose(d, v, &twice);
+    for (i = 0; i < count && known[i].id != v->visualid; i++) ;
+    return i < count && known[i].clear;
 }
 
 int glXGetConfig(Display *d, XVisualInfo *v, int attr, int *val)
@@ -88,10 +98,46 @@ int glXGetConfig(Display *d, XVisualInfo *v, int attr, int *val)
     case GLX_DEPTH_SIZE: *val = layer ? 0 : 24; break;
     case GLX_STENCIL_SIZE: *val = layer ? 0 : 8; break;
     case GLX_LEVEL: *val = layer; break;
-    case GLX_TRANSPARENT_TYPE: *val = layer > 0 ? GLX_TRANSPARENT_INDEX : GLX_NONE; break;
+    case GLX_TRANSPARENT_TYPE: *val = purpose_clear(d, v) ? GLX_TRANSPARENT_INDEX : GLX_NONE; break;
     default: *val = 0;                      /* no RGBA, no colour bits, no stereo, no accumulation, no samples */
     }
     return 0;
+}
+
+/* Without GLX_RGBA a program asks for a colour index window, and GLX_LEVEL names the plane: exactly these, and of those that have enough
+ * of everything the smallest.  In the planes above, one with a transparent colour comes first.  The host knows none of them. */
+XVisualInfo *glXChooseVisual(Display *d, int screen, int *want)
+{
+    static const int exact[] = { GLX_LEVEL, GLX_DOUBLEBUFFER, GLX_STEREO }, least[] = { GLX_BUFFER_SIZE, GLX_DEPTH_SIZE, GLX_STENCIL_SIZE, GLX_AUX_BUFFERS };
+    int must[3] = { 0 }, need[4] = { 0 }, rgba = 0, clear = GLX_DONT_CARE, *p, i, k, n = 0, v, score, best = -1, top = 0;
+    XVisualInfo ask, *l, *r = NULL;
+    for (p = want; p && *p; p++)
+        switch (*p) {
+        case GLX_USE_GL: break;
+        case GLX_RGBA: rgba = 1; break;
+        case GLX_DOUBLEBUFFER: must[1] = 1; break;
+        case GLX_STEREO: must[2] = 1; break;
+        case GLX_LEVEL: must[0] = *++p; break;
+        case GLX_TRANSPARENT_TYPE: clear = *++p; break;
+        default: v = *p++; for (k = 0; k < 4; k++) if (least[k] == v) need[k] = *p;
+        }
+    if (rgba) return REAL(glXChooseVisual)(d, screen, want);
+    ask.screen = screen; ask.depth = 8; ask.class = PseudoColor;
+    if (!(l = XGetVisualInfo(d, VisualScreenMask | VisualDepthMask | VisualClassMask, &ask, &n))) return NULL;
+    for (i = 0; i < n; i++) {
+        glXGetConfig(d, l + i, GLX_USE_GL, &v);
+        if (!v) continue;
+        for (k = 0; k < 3; k++) { glXGetConfig(d, l + i, exact[k], &v); if (v != must[k]) break; }
+        if (k < 3) continue;
+        for (k = 0; k < 4; k++) { glXGetConfig(d, l + i, least[k], &v); if (v < need[k]) break; }
+        if (k < 4) continue;
+        score = purpose_clear(d, l + i);
+        if (clear != GLX_DONT_CARE && (clear == GLX_TRANSPARENT_INDEX) != score) continue;
+        if (best < 0 || score > top) { best = i; top = score; }
+    }
+    if (best >= 0) { ask.visualid = l[best].visualid; r = XGetVisualInfo(d, VisualIDMask | VisualScreenMask, &ask, &n); }
+    XFree(l);
+    return r;
 }
 
 /* ---- contexts ---- */
@@ -193,7 +239,7 @@ Bool glXMakeCurrent(Display *d, GLXDrawable w, GLXContext c)
     struct ci *p = c ? find(c) : NULL;
     static struct ci *started;
     Bool ok;
-    int new;
+    int new, twice;
     if (cur && cur->w->dirty && (cur != p || cur->w->win != w)) glFlush();
     if (!p) {
         cur = NULL;
@@ -210,6 +256,12 @@ Bool glXMakeCurrent(Display *d, GLXDrawable w, GLXContext c)
         started = p;
         REAL(glDisable)(GL_DITHER);
         REAL(glColor4f)(current_index / 255, 0, 0, 1);
+        glXGetConfig(d, &p->vis, GLX_DOUBLEBUFFER, &twice);
+        if (!twice && !p->begun) {              /* the buffer here has a hidden picture, a window of this kind has none */
+            REAL(glDrawBuffer)(GL_FRONT);
+            REAL(glReadBuffer)(GL_FRONT);
+        }
+        p->begun = 1;
     }
     return ok;
 }
