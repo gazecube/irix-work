@@ -34,6 +34,8 @@ void *usmalloc(size_t n, void *a) { (void)a; return malloc(n); }
 void *uscalloc(size_t n, size_t s, void *a) { (void)a; return calloc(n, s); }
 void *usrealloc(void *p, size_t n, void *a) { (void)a; return realloc(p, n); }
 void usfree(void *p, void *a) { (void)a; free(p); }
+/* returns a structure: to the MIPS code that is a pointer in front of the arguments (ten words, as the host's) */
+void *usmallinfo(void *out, void *a) { struct mallinfo m = mallinfo(); (void)a; memcpy(out, &m, sizeof m); return out; }
 void usputinfo(void *a, void *i) { ((struct arena *)a)->info = i; }
 void *usgetinfo(void *a) { return ((struct arena *)a)->info; }
 
@@ -58,6 +60,8 @@ static void lk_free(void *l, void *a) { (void)a; free(l); }
 int (*_lock)(int *) = lk_set;
 int (*_clock)(int *, unsigned) = lk_cset;
 int (*_ulock)(int *) = lk_unset;
+static int lk_wait(int *l, unsigned spin) { (void)spin; return lk_set(l); }
+int (*_wlock)(int *, unsigned) = lk_wait;
 int (*_ctlock)(int *) = lk_test;
 int (*_ilock)(int *) = lk_init;
 void *(*_nlock)(void *) = lk_new;

@@ -437,21 +437,34 @@ int irix_kinfo_sa_get(int sub, int cpu, uint32_t *w, size_t nwords)
         break;
     }
     case IRIX_KINFO_MPSA_RMINFO: {
+        /* struct rminfo.  Programs take these apart by subtraction (gr_osview, osview, sar), so the parts have to add up:
+         *   user memory (availrmem) = processes + file pages (chunkpages, dirty ones included) + free pages
+         *   the kernel itself       = physmem - availrmem - bufmem
+         * MemAvailable is a forecast, not such a sum, and would make some of the parts negative. */
         unsigned long long totkb = meminfo_kb("MemTotal");
         unsigned long long freekb = meminfo_kb("MemFree");
-        unsigned long long availkb = meminfo_kb("MemAvailable");
+        unsigned long long anonkb = meminfo_kb("AnonPages") + meminfo_kb("Shmem");
+        unsigned long long cachedkb = meminfo_kb("Cached") + meminfo_kb("SReclaimable");
         unsigned long long bufkb = meminfo_kb("Buffers");
         unsigned long long dirtykb = meminfo_kb("Dirty");
         unsigned long long swapfree = meminfo_kb("SwapFree");
+        unsigned long long shmkb = meminfo_kb("Shmem");         /* counted in Cached, but it belongs to processes */
+        unsigned long long chunkkb = cachedkb > shmkb ? cachedkb - shmkb : 0;
+        unsigned long long userkb;
         #define PG(kb) ((uint32_t)((kb) * 1024ull / IRIX_PAGE_BYTES))
+        if (dirtykb > chunkkb) dirtykb = chunkkb;
+        userkb = freekb + chunkkb + anonkb;
+        if (userkb + bufkb > totkb) userkb = totkb > bufkb ? totkb - bufkb : 0;
         w[0]  = PG(freekb);                     /* freemem   */
-        w[1]  = PG(availkb + swapfree);         /* availsmem */
-        w[2]  = PG(availkb);                    /* availrmem */
+        w[1]  = PG(userkb + swapfree);          /* availsmem */
+        w[2]  = PG(userkb);                     /* availrmem */
         w[3]  = PG(bufkb);                      /* bufmem    */
         w[4]  = PG(totkb);                      /* physmem   */
-        w[5]  = PG(dirtykb);                    /* dchunkpages */
+        w[5]  = PG(dirtykb);                    /* dchunkpages: part of chunkpages */
+        w[8]  = PG(chunkkb);                    /* chunkpages */
         w[10] = PG(freekb);                     /* emptymem  */
-        w[11] = PG(availkb);                    /* ravailrmem */
+        w[11] = PG(userkb);                     /* ravailrmem */
+        if ((uint64_t)w[0] + w[8] > w[2]) w[2] = w[11] = w[0] + w[8];      /* rounding */
         #undef PG
         break;
     }

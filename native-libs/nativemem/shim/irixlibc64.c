@@ -872,16 +872,18 @@ static struct ipasswd *conv_pw(struct ipasswd *o, const struct passwd *p)
     o->pw_age = empty; o->pw_comment = empty; o->pw_gecos = p->pw_gecos; o->pw_dir = p->pw_dir; o->pw_shell = p->pw_shell;
     return o;
 }
-/* with root's rights the password of the entry is the one in the shadow file (superimpose_shadow in IRIX's getpwent.c) */
+/* with root's rights the password of the entry is the one in the shadow file (superimpose_shadow in IRIX's getpwent.c), unless the
+ * program has set the switch */
+int _getpwent_no_shadow, _getpwent_no_yp, _pw_stayopen;     /* the other two have nothing to switch here */
 static struct ipasswd *with_shadow(struct ipasswd *o)
 {
     struct spwd *s;
-    if (o && geteuid() == 0 && (s = getspnam(o->pw_name)) && s->sp_pwdp) o->pw_passwd = s->sp_pwdp;
+    if (o && !_getpwent_no_shadow && geteuid() == 0 && (s = getspnam(o->pw_name)) && s->sp_pwdp) o->pw_passwd = s->sp_pwdp;
     return o;
 }
 struct ipasswd *irix_getpwnam(const char *n) { static __thread struct ixpasswd o; return with_shadow(conv_pw(&o.p, getpwnam(n))); }
 struct ipasswd *irix_getpwuid(int u) { static __thread struct ixpasswd o; return with_shadow(conv_pw(&o.p, getpwuid((uid_t)u))); }
-struct ipasswd *irix_getpwent(void) { static __thread struct ixpasswd o; return conv_pw(&o.p, getpwent()); }
+struct ipasswd *irix_getpwent(void) { static __thread struct ixpasswd o; return with_shadow(conv_pw(&o.p, getpwent())); }
 /* reading and writing files in the format of /etc/passwd, /etc/shadow and /etc/group: the stream is an IRIX one */
 struct ipasswd *irix_fgetpwent(struct ifile *f)
 {
@@ -913,7 +915,6 @@ int irix_putspent(const struct spwd *p, struct ifile *f) { FILE *h = host_of(f);
 struct group *irix_fgetgrent(struct ifile *f) { FILE *h = host_of(f); struct group *r = fgetgrent(h); sync_flags(f, h); return r; }
 void irix_setpwent(void) { setpwent(); }
 void irix_endpwent(void) { endpwent(); }
-int _getpwent_no_shadow, _getpwent_no_yp, _pw_stayopen;     /* switches of the IRIX getpwent; nothing to switch here */
 int irix_getpwnam_r(const char *n, struct ipasswd *o, char *buf, size_t len, struct ipasswd **res)
 {
     struct passwd p, *r = 0;

@@ -73,7 +73,24 @@ SPECIAL = {
     'libfpe.so': {'rename': {'getinvent_r': 'lift_fpe_getinvent_r'}},
     # is the screen saver an N32 or an O32 program?
     'bin/haven': {'args': ['--replace', '0x10003bbc=lift_elf_n32']},
+    # The hardware page of the System Manager puts "MIPS" in front of every processor and looks for that word in hinv's answer.
+    # Its buffers have 16 characters.
+    'bin/ghinvMain': {'text': [('CPU: MIPS', 'CPU: '), ('CPU: MIPS %s ', 'CPU: %15s '), ('FPU: MIPS', 'FPU: '), ('FPU: MIPS %s ', 'FPU: %15s '),
+                               ('MHz MIPS ', 'MHz '), ('Unknown\0(', 'Unknown\0 '), (') Processor with MIPS ', 'Processor with '), (') Processor', 'Processor'),
+                               (' with MIPS ', ' with '), ('%d %s MHZ %s Processor', '%d %s MHZ %*s %15[^P]')]},
 }
+def reworded(path, text):
+    """The program with other words in it: whole strings, none longer than before."""
+    b = bytearray(path.read_bytes())
+    for old, new in text:
+        o, n = b'\0' + old.encode() + b'\0', b'\0' + new.encode() + b'\0'
+        if len(n) > len(o) or b.count(o) != 1:
+            raise Failed('cannot change the text "%s"' % old)
+        i = b.index(o)
+        b[i:i + len(o)] = n.ljust(len(o), b'\0')
+    return bytes(b)
+
+
 def libc_names():
     """IRIX's libc has most functions under a second name with an underscore; its libraries use that one.  The host's own names."""
     global _libc
@@ -284,6 +301,12 @@ class Item:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.sp = SPECIAL.get('bin/' + name if prog else name, {})
         self.out = (BIN if prog else OUT) / name
+        self.source = path                              # what is converted
+        if 'text' in self.sp:
+            self.source = self.dir / 'reworded'
+            b = reworded(path, self.sp['text'])
+            if not self.source.exists() or self.source.read_bytes() != b:
+                self.source.write_bytes(b)
         self.funcs = self.error = ''
         self.missing = []
 
@@ -292,7 +315,7 @@ class Item:
         d = self.dir
         self.lifted = [libs[n] for n in (self.sp['lifted'] if 'lifted' in self.sp else self.needed) if n in libs and n != self.name]
         wrapped = sorted(set(shimdefs.split()) & {s['name'] for s in self.elf.dynsyms if not s['shndx']})      # the layer's functions it calls
-        self.key = digest(self.path, tools, wrapped, [str(p.relative_to(TREE.resolve())) for p in self.lifted], self.sp.get('args', []), CF,
+        self.key = digest(self.source, tools, wrapped, [str(p.relative_to(TREE.resolve())) for p in self.lifted], self.sp.get('args', []), CF,
                           self.sp['types'].read_text() if 'types' in self.sp else '')
         if fresh(d / 'lifted', self.key, d / 'all.o'):
             self.funcs = (d / 'funcs').read_text() if (d / 'funcs').exists() else ''
@@ -301,12 +324,12 @@ class Item:
             (d / 'protos.json').unlink(missing_ok=True)
             hl = [x for h in self.sp.get('headers', HEADERS) for x in ('-h', h)]
             if hl:
-                run(['python3', LIFT / 'n64_protos.py', self.path, d / 'protos.json', '--m32'] + hl, log)
+                run(['python3', LIFT / 'n64_protos.py', self.source, d / 'protos.json', '--m32'] + hl, log)
             if not (d / 'protos.json').exists():
                 (d / 'protos.json').write_text('{}')
             (d / 'types.json').write_text(self.sp['types'].read_text() if 'types' in self.sp else '{}')
             name = 'app' if self.prog else self.sp.get('name') or re.sub(r'\W', '_', re.sub(r'^lib|\.so.*$', '', self.name))
-            cmd = ['python3', LIFT / 'lift_n64.py', self.path, d, '--name', name] + self.sp.get('args', [])
+            cmd = ['python3', LIFT / 'lift_n64.py', self.source, d, '--name', name] + self.sp.get('args', [])
             for p in self.lifted:
                 cmd += ['--lifted', p]
             r = run(cmd + ['--types', d / 'types.json', '--protos', d / 'protos.json', '--wrapped', BASE / 'shimdefs.txt'], log)
@@ -392,6 +415,8 @@ class Item:
             else:
                 cmd = ['gcc', '-m32', '-shared', '-Wl,-soname,' + self.name, '-o', new, obj] + extra + self.flags(items)
             r = run(cmd + ([] if self.prog else ['-Wl,--no-undefined']), log)
+            if r.returncode and 'DSO missing from command line' in r.stderr:      # IRIX's linker also looks into the libraries of the libraries
+                r = run(cmd[:2] + ['-Wl,--copy-dt-needed-entries'] + cmd[2:], log)
             self.missing = sorted(set(re.findall(r"undefined reference to `([^']+)'", r.stderr)))
             if r.returncode and (self.prog or not self.missing):
                 obj.unlink()
