@@ -45,6 +45,7 @@ it was converted with, and the libc layer maps the shadow, clears it for freed m
 Frames are cleared again on return: native frames use the same stack and pass pointers into it.
 """
 import json
+import os
 import re
 import struct
 import sys
@@ -205,6 +206,8 @@ class Image:
         self.got_lo = e.pltgot
         self.got_hi = e.pltgot + PW * (e.local_gotno + e.symtabno - e.gotsym)
         self.formed = set()                   # data addresses that the code forms
+        self.floats = set()                    # addresses that the code loads into floating-point registers
+        self.saved_floats = []
         self.width = defaultdict(set)         # link-time data address -> access widths seen in the code
         self.arrays = defaultdict(set)        # (address of a field in row 0, row size) -> access widths
         self.rel = {}                         # offset -> symbol index, for the 64-bit pointer words
@@ -820,6 +823,8 @@ class Lifter:
             a = k[0] + i.imm
             if self.img.data_lo <= a < self.img.hi:
                 self.img.width[a].add(width)
+                if i.op in (0x31, 0x39):       # lwc1, swc1
+                    self.img.floats.add(a)
                 if i.rs == 28 and self.gpafter is None:
                     return '(uintptr_t)(IMG + %d)' % (a - self.img.data_lo)
         return '(uintptr_t)(%s + %d)' % (self.R(i.rs), i.imm)
@@ -1586,6 +1591,43 @@ def swap_data(img):
                     strs[i:i + 4] = b'\1' * 4   # what a key sends: BEL, BS, ESC, DEL on its own
                 if i < j < n and b[j] == 0 and (j - i >= 2 or b[i + 1:(i | 3) + 1].count(0) == (i | 3) - i):
                     strs[i:j + 1] = b'\1' * (j + 1 - i)
+        # 0.5 is 3f000000, "?" as a text; 0.625 is "? ", 0.125 is ">", 8.0 is "A".  Such a word is a number when the code loads it into a
+        # floating-point register, when nothing refers to it and it stands in a row of numbers, or when such a row begins with it.
+        def numeric(i):                         # 0: not like a float; 1: could be one, or a text; 2: a float; 3: zero; 4: a word
+            if i < 0 or i + 4 > n or base + i in img.rel:
+                return 0
+            v = b[i:i + 4]
+            if v == b'\0\0\0\0':
+                return 3
+            if not 0x38 <= v[0] & 0x7f <= 0x4a:
+                return 0
+            letters = next((k for k in range(4) if not nm_swap.is_text(v, k)), 4)
+            if letters and not any(v[letters:]):
+                return 1 if letters < 3 else 4  # EST, HSV, ELSE: words, unless the code says otherwise
+            return 2
+        for i in range(-base % 4, n - 3, 4):
+            a, kind = base + i, numeric(i) if strs[i] else 0
+            sure = a in img.floats
+            if kind != 1 and not (kind == 4 and sure and b[i + 3] == 0) or (i and strs[i - 1] and b[i - 1]):
+                continue
+            if not sure:
+                run, k = [], i + 4              # what follows, as long as nothing else begins there
+                while base + k not in targets and numeric(k) in (1, 2, 3) and len(run) < 16:
+                    run.append(numeric(k))
+                    k += 4
+                if a in targets:
+                    sure = any(r == 2 for r in run) or run.count(1) >= 2
+                else:
+                    back, k = [], i - 4
+                    while numeric(k) in (1, 2, 3) and len(back) < 16:
+                        back.append(numeric(k))
+                        if base + k in targets:
+                            break
+                        k -= 4
+                    sure = 2 in run + back or (run + back).count(1) >= 2
+            if sure:
+                strs[i:i + 4] = b'\0' * 4
+                img.saved_floats.append((a, bytes(b[i:i + 4])))
         i = 0
         while i < n:
             a = base + i
@@ -1618,6 +1660,9 @@ def swap_data(img):
                 state(a, 1)
                 i += 1
         blob[base - img.data_lo:base - img.data_lo + n] = b
+    if img.saved_floats and os.environ.get('LIFT_FLOATS'):
+        with open(os.environ['LIFT_FLOATS'], 'a') as f:
+            f.write(''.join('%s %x %s %s\n' % (img.name, a, v.hex(), 'loaded' if a in img.floats else 'near') for a, v in img.saved_floats))
     return blob
 
 
