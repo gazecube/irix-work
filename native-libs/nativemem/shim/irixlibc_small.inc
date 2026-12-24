@@ -40,10 +40,6 @@ void __libc_lockmalloc(void) { }
 void __libc_unlockmalloc(void) { }
 void *_sbrk(int n) { return sbrk(n); }
 /* capabilities: a program asks for the rights it has already; nothing to hand out */
-void *cap_from_text(const char *t) { static char c[16]; (void)t; return c; }
-int cap_free(void *c) { (void)c; return 0; }
-int cap_set_proc(void *c) { (void)c; return 0; }
-int cap_set_proc_flags(int f) { (void)f; return 0; }
 /* array sessions and projects: every process is in session 0, project 0 "sysadm" */
 long long getash(void) { return 0; }
 long long getprid(void) { return 0; }

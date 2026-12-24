@@ -71,6 +71,34 @@ static int term_set(int fd, int when, uintptr_t a, int isnew, int line)
 }
 static const int t_when[3] = { TCSANOW, TCSADRAIN, TCSAFLUSH };
 
+/* TIOCCONS: IRIX lets the owner of the console have it, Linux only root.  A small helper has that right (tools/become-console.c).  The program
+ * must not see a SIGCHLD for it, which it would take for the end of its own shell. */
+static int become_console(int fd)
+{
+    static const char *const helper = "/usr/local/sbin/become-console";
+    sigset_t chld, old, was;
+    struct timespec none = { 0, 0 };
+    int st = 0, r = EPERM;
+    pid_t p;
+    if (access(helper, X_OK)) return EPERM;
+    sigemptyset(&chld); sigaddset(&chld, SIGCHLD);
+    sigprocmask(SIG_BLOCK, &chld, &old);
+    sigpending(&was);
+    p = fork();
+    if (!p) {
+        char *const v[] = { (char *)helper, 0 }, *const e[] = { 0 };
+        sigprocmask(SIG_SETMASK, &old, 0);
+        if (dup2(fd, 0) == 0) execve(helper, v, e);
+        _exit(EPERM);
+    }
+    if (p > 0) {
+        while (waitpid(p, &st, 0) < 0 && errno == EINTR) ;
+        r = WIFEXITED(st) ? WEXITSTATUS(st) : EPERM;
+        if (!sigismember(&was, SIGCHLD)) sigtimedwait(&chld, 0, &none);  /* ours; one that waited before stays */
+    }
+    sigprocmask(SIG_SETMASK, &old, 0);
+    return r;
+}
 int irix_ioctl(int fd, int req, ...)
 {
     va_list ap;
@@ -132,6 +160,7 @@ int irix_ioctl(int fd, int req, ...)
         case 0x20006602: hreq = FIONCLEX; break;
     }
     r = ioctl(fd, hreq, (void *)a);
+    if (r < 0 && hreq == TIOCCONS && (errno == EPERM || errno == EINVAL)) { errno = become_console(fd); if (!errno) r = 0; }
     SETERR();
     return r;
 }

@@ -102,28 +102,95 @@ static int proc_cred(int pid, uintptr_t a)
     ST4(a, u[1], 0); ST4(a + 4, u[0], 0); ST4(a + 8, u[2], 0); ST4(a + 12, g[1], 0); ST4(a + 16, g[0], 0); ST4(a + 20, g[2], 0); ST4(a + 24, n, 0);
     return 1;
 }
-/* PIOCMAP_SGI: { buffer, its size }; the number of regions, 80 bytes each.  One region stands for the whole process: its share of
- * the memory (the kernel divides shared pages among their users, as IRIX weights them), or the resident size where only the
- * process's owner may read that. */
+/*
+ * PIOCNMAP, PIOCMAP_SGI: the parts of a process, 80 bytes each, from /proc/PID/smaps.  Its share of each page (Linux divides a page among all that
+ * have it mapped) is what IRIX calls the weighted size, in 1/256 pages; so the reference count is always 1.  Somebody else's process can only
+ * be asked with the right to (cap_acquire); without it one part stands for the whole, with its resident size.
+ */
+static void cap_on(void);
+static void cap_off(void);
+struct region { uint32_t va, size, flags, valid, own, weight, used, dirty, dev; uint64_t off, ino; };
+static struct { int pid, n, room; struct timespec at; struct region *r; } parts;
+static uint32_t pages_of(long long kb) { return (uint32_t)(kb / (getpagesize() / 1024)); }
+static int regions(int pid)
+{
+    char p[64], l[4400], perm[8], *q;
+    unsigned long long a, b, off, ino;
+    unsigned ma, mi;
+    int k, w = 0;
+    struct timespec now;
+    struct stat exe;
+    struct region *r = 0;
+    FILE *f;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (parts.pid == pid && now.tv_sec - parts.at.tv_sec < 1) return parts.n;      /* first the number is asked for, then the list */
+    parts.pid = pid; parts.at = now; parts.n = 0;
+    cap_on();
+    snprintf(p, sizeof p, "/proc/%d/exe", pid);
+    if (stat(p, &exe)) memset(&exe, 0, sizeof exe);
+    snprintf(p, sizeof p, "/proc/%d/smaps", pid);
+    if ((f = fopen(p, "re"))) {
+        while (fgets(l, sizeof l, f)) {
+            if (sscanf(l, "%llx-%llx %7s %llx %x:%x %llu%n", &a, &b, perm, &off, &ma, &mi, &ino, &k) == 7) {
+                if (parts.n == parts.room) {
+                    struct region *m = realloc(parts.r, (size_t)(parts.room ? 2 * parts.room : 256) * sizeof *m);
+                    if (!m) break;
+                    parts.r = m; parts.room = parts.room ? 2 * parts.room : 256;
+                }
+                r = &parts.r[parts.n++];
+                memset(r, 0, sizeof *r);
+                r->va = a >> 32 ? 0x40000000u | (uint32_t)(a & 0x3ffff000) : (uint32_t)a;      /* a 64 bit process: its place cannot be told here */
+                r->size = b - a > 0x7ffff000 ? 0x7ffff000u : (uint32_t)(b - a);
+                r->off = off; r->dev = (uint32_t)makedev(ma, mi); r->ino = ino; w = 0;
+                if (!ino) r->dev = 0;
+                for (q = l + k; *q == ' '; q++) ;
+                if (perm[0] == 'r') r->flags |= 1; if (perm[1] == 'w') r->flags |= 2; if (perm[2] == 'x') r->flags |= 4;
+                if (perm[3] == 's') r->flags |= 8;
+                if (!strncmp(q, "[heap]", 6)) { r->flags |= 0x810; r->dev = (uint32_t)exe.st_dev; r->ino = exe.st_ino; }      /* break, primary */
+                else if (!strncmp(q, "[stack", 6)) r->flags |= 0x20;
+                else if (!strncmp(q, "[v", 2)) r->flags |= 0x40;                /* vdso, vvar: the kernel's */
+                else if (!strncmp(q, "/SYSV", 5) || !strncmp(q, "/dev/shm/", 9) || !strncmp(q, "/memfd:", 7)) r->flags |= 0x8008;
+                else if (!strncmp(q, "/dev/zero", 9) || !ino) r->flags |= 0x80;
+                else {
+                    if (ino == exe.st_ino && makedev(ma, mi) == exe.st_dev) r->flags |= 0x800;
+                    if (perm[1] == 'w' && perm[3] != 's') r->flags |= 0x2000;    /* copied when written to */
+                }
+            } else if (r && !w) {
+                if (!strncmp(l, "Rss:", 4)) r->valid = pages_of(atoll(l + 4));
+                else if (!strncmp(l, "Pss:", 4)) r->weight = (uint32_t)(atoll(l + 4) * 256 / (getpagesize() / 1024));
+                else if (!strncmp(l, "Private_Clean:", 14)) r->own += pages_of(atoll(l + 14));
+                else if (!strncmp(l, "Private_Dirty:", 14)) { r->own += pages_of(atoll(l + 14)); r->dirty += pages_of(atoll(l + 14)); }
+                else if (!strncmp(l, "Shared_Dirty:", 13)) r->dirty += pages_of(atoll(l + 13));
+                else if (!strncmp(l, "Referenced:", 11)) r->used = pages_of(atoll(l + 11));
+                else if (!strncmp(l, "VmFlags:", 8)) { if (strstr(l, " pf") || strstr(l, " io")) r->flags |= 0x40; w = 1; }      /* a device's memory */
+            }
+        }
+        fclose(f);
+    }
+    cap_off();
+    errno = 0;
+    if (!parts.n && proc_text(pid, "status", l, sizeof l) > 0 && proc_kb(l, "VmSize:")) {
+        if (!parts.r && !(parts.r = malloc((size_t)(parts.room = 256) * sizeof *parts.r))) { parts.room = 0; return 0; }
+        r = parts.r; memset(r, 0, sizeof *r); parts.n = 1;
+        a = (unsigned long long)proc_kb(l, "VmSize:") * 1024;
+        r->size = a > 0x7ffff000 ? 0x7ffff000u : (uint32_t)a; r->flags = 7;
+        r->valid = r->used = pages_of(proc_kb(l, "VmRSS:")); r->own = pages_of(proc_kb(l, "RssAnon:")); r->weight = r->valid * 256;
+    }
+    return parts.n;
+}
 static int proc_map(int pid, uintptr_t a, int *count)
 {
-    char st[4096];
     lift_tag t;
     uintptr_t b = (uintptr_t)LD4(a, &t);
-    long long kb = 0, v, page = getpagesize() / 1024;
-    int k;
-    *count = 0;
-    if (proc_text(pid, "status", st, sizeof st) <= 0) return 0;
-    v = proc_kb(st, "VmSize:"); kb = proc_kb(st, "VmRSS:");
-    if (!v || LD4(a + 4, &t) < 80) return 1;                          /* a kernel thread has no memory of its own */
-    if (proc_text(pid, "smaps_rollup", st, sizeof st) > 0 && proc_kb(st, "Pss:")) kb = proc_kb(st, "Pss:");
-    for (k = 0; k < 80; k += 4) ST4(b + (uintptr_t)k, 0, 0);
-    ST4(b + 4, v * 1024 > 0x7fffffff ? 0x7fffffffu : (uint32_t)(v * 1024), 0);
-    ST4(b + 16, 1u << 16 | 7, 0);                                     /* used once; read, write, execute */
-    ST4(b + 24, (uint32_t)(kb / page), 0);
-    ST4(b + 28, (uint32_t)(kb * 256 / page), 0);                      /* pages, in 1/256 */
-    ST4(b + 32, (uint32_t)(kb / page), 0);
-    *count = 1;
+    int n = regions(pid), room = (int)(LD4(a + 4, &t) / 80), k, i;
+    for (k = 0; k < n && k < room; k++, b += 80) {
+        const struct region *r = &parts.r[k];
+        for (i = 0; i < 80; i += 4) ST4(b + (uintptr_t)i, 0, 0);
+        ST4(b, r->va, 0); ST4(b + 4, r->size, 0); ST8(b + 8, r->off, 0); ST4(b + 16, 1u << 16 | r->flags, 0);
+        ST4(b + 20, r->valid, 0); ST4(b + 24, r->own, 0); ST4(b + 28, r->weight, 0); ST4(b + 32, r->used, 0); ST4(b + 36, r->dirty, 0);
+        ST4(b + 40, r->dev, 0); ST8(b + 48, r->ino, 0);
+    }
+    *count = k;
     return 1;
 }
 static int proc_ioctl(int fd, unsigned n, uintptr_t a)
@@ -138,6 +205,7 @@ static int proc_ioctl(int fd, unsigned n, uintptr_t a)
     switch (n) {
     case 30: ok = proc_psinfo(pid, a); break;
     case 34: ok = proc_cred(pid, a); break;
+    case 31: ST4(a, (uint32_t)regions(pid), 0); ok = 1; break;                 /* PIOCNMAP */
     case 249: ok = proc_map(pid, a, &r); break;
     default: errno = EINVAL; SETERR(); return -1;
     }

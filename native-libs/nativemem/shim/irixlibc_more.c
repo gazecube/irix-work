@@ -2,6 +2,7 @@
  * Arenas and locks (usinit(3P) family), device names, NIS answers, SGI's Xlib additions.  Builds for both ABIs. */
 #define _GNU_SOURCE
 #include <ctype.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <malloc.h>
 #include <pthread.h>
@@ -43,9 +44,11 @@ void *usgetinfo(void *a) { return ((struct arena *)a)->info; }
 void *usnewsema(void *a, int v) { sem_t *s = malloc(sizeof *s); (void)a; if (s) sem_init(s, 0, (unsigned)v); return s; }
 void usfreesema(void *s, void *a) { (void)a; if (s) { sem_destroy(s); free(s); } }
 int usinitsema(void *s, int v) { return sem_init(s, 0, (unsigned)v); }
-int uspsema(void *s) { while (sem_wait(s)) if (errno != EINTR) return fail(errno); return 1; }
-int uscpsema(void *s) { return sem_trywait(s) == 0; }
-int usvsema(void *s) { return sem_post(s); }
+struct psema;
+static struct psema *poll_sema(void *s); static int ps_take(struct psema *p), ps_give(struct psema *p);
+int uspsema(void *s) { struct psema *p = poll_sema(s); if (p) return ps_take(p); while (sem_wait(s)) if (errno != EINTR) return fail(errno); return 1; }
+int uscpsema(void *s) { struct psema *p = poll_sema(s); if (p) return ps_take(p); return sem_trywait(s) == 0; }
+int usvsema(void *s) { struct psema *p = poll_sema(s); if (p) return ps_give(p); return sem_post(s); }
 int ustestsema(void *s) { int v = 0; sem_getvalue(s, &v); return v; }
 
 /* locks: a word; 0 free, 1 held.  IRIX reaches the functions through pointers, chosen for the machine */
@@ -85,7 +88,6 @@ int munpin(void *a, size_t n) { (void)a; (void)n; return 0; }
 
 int __ateachexit(void (*f)(void)) { return atexit(f); }
 const double __huge_val = __builtin_huge_val();
-int swapctl(int cmd, ...) { (void)cmd; return fail(ENOSYS); }
 int sysget(int name, char *buf, int len, int flags, void *c) { (void)name; (void)buf; (void)len; (void)flags; (void)c; return fail(ENOSYS); }
 int sgikopt(const char *name, char *buf, int len) { (void)name; (void)buf; (void)len; return fail(EINVAL); }   /* PROM variables */
 int sethostresorder(const char *order) { (void)order; return 0; }
@@ -257,4 +259,269 @@ long irix_sysconf(int n)                                /* IRIX's _SC_ numbers *
     r = sysconf(map[n]);
     irix_seterr();
     return r;
+}
+
+/* ---- what Maya asks for ---------------------------------------------------------------------------------------- */
+#include <fcntl.h>
+#include <fenv.h>
+#include <math.h>
+#include <regex.h>
+#include <sys/eventfd.h>
+#include <sys/random.h>
+#include "../../../irix-re/recomp/tools/lift64_mem.h"
+extern int irix_errno;
+extern __thread uint64_t lift_fpa[8] __attribute__((weak)), lift_fpr __attribute__((weak));       /* each thread its own, as in the converted code */
+int *__errnoaddr(void) { return &irix_errno; }
+int _getpid(void) { return getpid(); }
+int _sys_nsig = 65;
+const double __libm_qnan_d = __builtin_nan("");
+int fexpm1(void) { uint32_t u = (uint32_t)lift_fpa[0]; float x, r; memcpy(&x, &u, 4); r = expm1f(x); memcpy(&u, &r, 4); lift_fpr = u; return 0; }
+int swapRM(int mode)                                   /* rounding: nearest, to zero, up, down */
+{
+    static const int m[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };
+    int was = fegetround(), k;
+    if (mode >= 0 && mode < 4) fesetround(m[mode]);
+    for (k = 0; k < 4 && m[k] != was; k++) ;
+    return k & 3;
+}
+int pcreatevp(const char *file, char *const *argv) { int p = fork(); if (!p) { execvp(file, argv); _exit(127); } return p < 0 ? fail(errno) : p; }
+int uuid_create(void *u, uint32_t *st) { unsigned char b[16]; int k; if (getrandom(b, 16, 0) != 16) { if (st) *st = 1; return -1; } b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128; for (k = 0; k < 16; k++) ST1((uintptr_t)u + k, b[k]); if (st) *st = 0; return 0; }
+int uuid_compare(const void *a, const void *b, uint32_t *st) { int k, x, y; if (st) *st = 0; for (k = 0; k < 16; k++) { x = (uint8_t)LD1((uintptr_t)a + k); y = (uint8_t)LD1((uintptr_t)b + k); if (x != y) return x < y ? -1 : 1; } return 0; }
+
+/* regular expressions: the host's regex_t is larger or smaller than IRIX's (40 bytes), so the caller's holds a pointer to it.
+ * IRIX numbers its flags and errors differently, and positions have 64 bits in N32 */
+int __nregcomp(void *p, const char *pattern, int flags)
+{
+    static const int err[] = { 0, 024, 002, 025, 030, 026, 031, 061, 052, 055, 003, 027, 062, 032 };
+    regex_t *r = calloc(1, sizeof *r);
+    int e;
+    if (!r) return 062;
+    e = regcomp(r, pattern, (flags & 1 ? REG_EXTENDED : 0) | (flags & 2 ? REG_NEWLINE : 0) | (flags & 4 ? REG_ICASE : 0) | (flags & 8 ? REG_NOSUB : 0));
+    if (e) { free(r); return e > 0 && e < 14 ? err[e] : 002; }
+    ST4((uintptr_t)p, (uint32_t)r->re_nsub, 0); ST4((uintptr_t)p + 4, (uint32_t)(uintptr_t)r, 0);
+    return 0;
+}
+int __nregexec(const void *p, const char *s, size_t n, void *m, int flags)
+{
+    lift_tag t;
+    regex_t *r = (regex_t *)(uintptr_t)LD4((uintptr_t)p + 4, &t);
+    regmatch_t *h = n ? calloc(n, sizeof *h) : 0;
+    size_t k;
+    int e;
+    if (!r || (n && !h)) { free(h); return 062; }
+    e = regexec(r, s, n, h, (flags & 1 ? REG_NOTBOL : 0) | (flags & 2 ? REG_NOTEOL : 0));
+    if (!e && m) for (k = 0; k < n; k++) { ST8((uintptr_t)m + 16 * k, (uint64_t)(int64_t)h[k].rm_so, 0); ST8((uintptr_t)m + 16 * k + 8, (uint64_t)(int64_t)h[k].rm_eo, 0); }
+    free(h);
+    return e == REG_NOMATCH ? 024 : e ? 062 : 0;
+}
+void __nregfree(void *p) { lift_tag t; regex_t *r = (regex_t *)(uintptr_t)LD4((uintptr_t)p + 4, &t); if (r) { regfree(r); free(r); ST4((uintptr_t)p + 4, 0, 0); } }
+
+/* semaphores that select() can wait for.  uspsema gives 0 when there is nothing to take; the descriptor becomes readable when
+ * there is, and then it counts as taken: the mark is removed at the next call */
+struct psema { sem_t none; unsigned magic; int fd, waiting; };
+#define PSEMA 0x70736d61u
+static pthread_mutex_t pm = PTHREAD_MUTEX_INITIALIZER;
+static void *ps[64];
+static struct psema *poll_sema(void *s) { int k; for (k = 0; k < 64; k++) if (ps[k] == s && s) return ((struct psema *)s)->magic == PSEMA ? s : 0; return 0; }
+void *usnewpollsema(void *a, int v)
+{
+    struct psema *s = calloc(1, sizeof *s);
+    int k;
+    (void)a;
+    if (!s) return 0;
+    if ((s->fd = eventfd((unsigned)(v > 0 ? v : 0), EFD_SEMAPHORE | EFD_NONBLOCK)) < 0) { free(s); return 0; }
+    s->magic = PSEMA;
+    pthread_mutex_lock(&pm); for (k = 0; k < 64 && ps[k]; k++) ; if (k < 64) ps[k] = s; pthread_mutex_unlock(&pm);
+    if (k == 64) { close(s->fd); free(s); fail(ENOSPC); return 0; }
+    return s;
+}
+int usfreepollsema(void *s, void *a) { struct psema *p = poll_sema(s); int k; (void)a; if (!p) return fail(EINVAL); pthread_mutex_lock(&pm); for (k = 0; k < 64; k++) if (ps[k] == s) ps[k] = 0; pthread_mutex_unlock(&pm); close(p->fd); free(p); return 0; }
+int usopenpollsema(void *s, int mode) { struct psema *p = poll_sema(s); (void)mode; return p ? p->fd : fail(EINVAL); }
+int usclosepollsema(void *s) { return poll_sema(s) ? 0 : fail(EINVAL); }
+static int ps_take(struct psema *p) { uint64_t v; if (p->waiting && read(p->fd, &v, 8) == 8) p->waiting = 0; if (read(p->fd, &v, 8) == 8) return 1; p->waiting = 1; return 0; }
+static int ps_give(struct psema *p) { uint64_t v = 1; return write(p->fd, &v, 8) == 8 ? 0 : fail(errno); }
+
+/* libgen: a string with its unprintable characters written as C does; those in `except` stay.  strecpy gives the start back, streadd the end */
+char *streadd(char *to, const char *s, const char *except)
+{
+    static const char from[] = "\n\t\b\r\f\v\a\\", sign[] = "ntbrfva\\";
+    unsigned c;
+    const char *q;
+    for (; (c = (unsigned char)*s); s++) {
+        if ((c >= ' ' && c < 127 && c != '\\') || (except && strchr(except, (int)c))) *to++ = (char)c;
+        else if ((q = strchr(from, (int)c))) { *to++ = '\\'; *to++ = sign[q - from]; }
+        else { *to++ = '\\'; *to++ = (char)('0' + (c >> 6)); *to++ = (char)('0' + (c >> 3 & 7)); *to++ = (char)('0' + (c & 7)); }
+    }
+    *to = 0;
+    return to;
+}
+char *strecpy(char *to, const char *s, const char *except) { streadd(to, s, except); return to; }
+
+/* the names of the signals in IRIX's order, as its libc words them (psignal, Maya) */
+const char *_sys_siglist[65] = {
+    "Signal 0",
+    "Hangup",
+    "Interrupt",
+    "Quit",
+    "Illegal instruction",
+    "Trace/BPT trap",
+    "Abort",
+    "EMT trap",
+    "Floating point exception",
+    "Killed",
+    "Bus error",
+    "Segmentation fault",
+    "Bad system call",
+    "Broken pipe",
+    "Alarm clock",
+    "Terminated",
+    "User defined signal 1",
+    "User defined signal 2",
+    "Child exited",
+    "Power-fail restart",
+    "Window size changes",
+    "Urgent I/O condition",
+    "Pollable event occured",
+    "Stop signal (not from tty)",
+    "Stop signal from tty",
+    "Continued",
+    "Stopped (tty input)",
+    "Stopped (tty output)",
+    "Virtual time alarm",
+    "Profiling alarm",
+    "Cputime limit exceeded",
+    "Filesize limit exceeded",
+    "Signal 32",
+    "System reserved signal 33",
+    "System reserved signal 34",
+    "System reserved signal 35",
+    "System reserved signal 36",
+    "System reserved signal 37",
+    "System reserved signal 38",
+    "System reserved signal 39",
+    "System reserved signal 40",
+    "System reserved signal 41",
+    "System reserved signal 42",
+    "System reserved signal 43",
+    "System reserved signal 44",
+    "System reserved signal 45",
+    "System reserved signal 46",
+    "System reserved signal 47",
+    "System reserved signal 48",
+    "Real-time signal RTMIN",
+    "Real-time signal RTMIN+1",
+    "Real-time signal RTMIN+2",
+    "Real-time signal RTMIN+3",
+    "Real-time signal RTMIN+4",
+    "Real-time signal RTMIN+5",
+    "Real-time signal RTMIN+6",
+    "Real-time signal RTMIN+7",
+    "Real-time signal RTMIN+8",
+    "Real-time signal RTMIN+9",
+    "Real-time signal RTMIN+10",
+    "Real-time signal RTMIN+11",
+    "Real-time signal RTMIN+12",
+    "Real-time signal RTMIN+13",
+    "Real-time signal RTMIN+14",
+    "Real-time signal RTMAX",
+};
+
+/*
+ * Message catalogs as IRIX's gencat makes them (.cat and .cat.m), which the host's reader does not know.  NAME: the number of sets, then for
+ * each set its first message and how many there are; NAME.m: the number of messages, where each begins, the texts.  All numbers big-endian.
+ * Anything else goes to the host's own functions.
+ */
+#include <sys/mman.h>
+#include <sys/stat.h>
+struct catalog { unsigned magic; const unsigned char *index, *text; size_t ilen, tlen; struct catalog *next; };
+static struct catalog *catalogs;
+static unsigned cat_be(const unsigned char *p) { return (unsigned)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+static const unsigned char *cat_map(const char *name, size_t *len)
+{
+    struct stat st;
+    int f = open(name, O_RDONLY | O_CLOEXEC);
+    void *m = MAP_FAILED;
+    if (f < 0) return 0;
+    if (!fstat(f, &st) && S_ISREG(st.st_mode) && st.st_size >= 12) m = mmap(0, *len = (size_t)st.st_size, PROT_READ, MAP_PRIVATE, f, 0);
+    close(f);
+    return m == MAP_FAILED ? 0 : m;
+}
+static struct catalog *cat_try(const char *file)
+{
+    char m[1100];
+    struct catalog c = { 0 }, *r = 0;
+    unsigned sets, n;
+    if ((size_t)snprintf(m, sizeof m, "%s.m", file) >= sizeof m || !(c.index = cat_map(file, &c.ilen))) return 0;
+    c.text = cat_map(m, &c.tlen);
+    sets = cat_be(c.index);
+    if (c.text && c.ilen == 4 + 8 * (size_t)sets && (n = cat_be(c.text)) < c.tlen / 4 && 4 + 4 * (size_t)n <= c.tlen && (r = malloc(sizeof *r))) {
+        *r = c; r->magic = 0x63617431; r->next = catalogs; catalogs = r;
+        return r;
+    }
+    munmap((void *)c.index, c.ilen);
+    if (c.text) munmap((void *)c.text, c.tlen);
+    return 0;
+}
+static struct catalog *cat_ours(void *d) { struct catalog *c; for (c = catalogs; c && c != d; c = c->next) ; return c; }
+void *catopen(const char *name, int flag)
+{
+    static void *(*host)(const char *, int);
+    const char *path = getenv("NLSPATH"), *lang = getenv("LC_ALL"), *s;
+    struct catalog *c;
+    char f[1024];
+    size_t k = 0;
+    int first = 1;
+    if (!name || !*name) { errno = ENOENT; return (void *)-1; }
+    if (!lang || !*lang) lang = getenv("LC_MESSAGES");
+    if (!lang || !*lang) lang = getenv("LANG");
+    if (!lang || !*lang) lang = "C";
+    if (strchr(name, '/')) { if ((c = cat_try(name))) return c; }
+    else for (s = path && *path ? path : "/usr/lib/locale/%L/LC_MESSAGES/%N:/usr/lib/locale/%L/LC_MESSAGES/%N.cat"; ; s++) {
+        const char *add = 0;
+        size_t n = 1;
+        if (!*s || *s == ':') {
+            f[k] = 0;
+            if ((c = cat_try(k ? f : name))) return c;
+            k = 0;
+            if (*s) continue;
+            if (!first || !path || !*path) break;                       /* and then the usual place */
+            first = 0; s = "x/usr/lib/locale/%L/LC_MESSAGES/%N:/usr/lib/locale/%L/LC_MESSAGES/%N.cat";
+            continue;
+        }
+        if (*s == '%' && s[1]) {
+            s++; add = *s == 'N' ? name : *s == 'L' || *s == 'l' ? lang : *s == '%' ? "%" : "";
+            n = *s == 'l' ? strcspn(add, "_.") : strlen(add);
+        } else add = s;
+        if (k + n >= sizeof f - 1) n = sizeof f - 1 - k;
+        memcpy(f + k, add, n); k += n;
+    }
+    if (!host) *(void **)&host = dlsym(RTLD_NEXT, "catopen");
+    return host ? host(name, flag) : (void *)-1;
+}
+char *catgets(void *d, int set, int msg, const char *otherwise)
+{
+    static char *(*host)(void *, int, int, const char *);
+    struct catalog *c = cat_ours(d);
+    unsigned first, n, at;
+    if (!c) {
+        if (d == (void *)-1 || !d) return (char *)otherwise;
+        if (!host) *(void **)&host = dlsym(RTLD_NEXT, "catgets");
+        return host ? host(d, set, msg, otherwise) : (char *)otherwise;
+    }
+    if (set < 1 || msg < 1 || (unsigned)set > cat_be(c->index)) return (char *)otherwise;
+    first = cat_be(c->index + 8 * set - 4); n = cat_be(c->index + 8 * set);
+    if (!first || (unsigned)msg > n || first + (unsigned)msg - 1 > cat_be(c->text)) return (char *)otherwise;
+    at = cat_be(c->text + 4 * (first + (unsigned)msg - 1));
+    if (at >= c->tlen || !memchr(c->text + at, 0, c->tlen - at)) return (char *)otherwise;
+    return !strcmp((const char *)c->text + at, "\01") ? (char *)otherwise : (char *)c->text + at;           /* a gap in the numbers */
+}
+int catclose(void *d)
+{
+    static int (*host)(void *);
+    struct catalog *c = cat_ours(d), **p;
+    if (!c) { if (d == (void *)-1 || !d) return -1; if (!host) *(void **)&host = dlsym(RTLD_NEXT, "catclose"); return host ? host(d) : -1; }
+    for (p = &catalogs; *p != c; p = &(*p)->next) ;
+    *p = c->next;
+    munmap((void *)c->index, c->ilen); munmap((void *)c->text, c->tlen); free(c);
+    return 0;
 }
