@@ -61,7 +61,8 @@ static int start(struct port *p)
     char cmd[400];
     const char *player = getenv("IRIX_AL_PLAYER");
     if (pipe2(v, O_CLOEXEC)) return -1;
-    if (!player) player = "exec aplay -q -t raw -f S16_LE -r %d -c %d --buffer-time=100000 -";
+    /* a port that is open without sound is silence on IRIX and nothing to talk about; aplay calls it an underrun each time */
+    if (!player) player = trace > 0 ? "exec aplay -q -t raw -f S16_LE -r %d -c %d --buffer-time=100000 -" : "exec aplay -q -t raw -f S16_LE -r %d -c %d --buffer-time=100000 - 2>/dev/null";
     snprintf(cmd, sizeof cmd, player, p->rate, p->c.channels);
     fcntl(v[1], F_SETPIPE_SZ, 16384);
     p->pid = fork();
@@ -178,6 +179,15 @@ int alGetFD(struct port *p) { return p ? p->fd : fail(AL_BAD_PORT); }
 int alDiscardFrames(struct port *p, int n) { (void)p; return n; }
 struct config *alGetConfig(struct port *p) { struct config *c = p ? malloc(sizeof *c) : 0; if (c) *c = p->c; return c; }
 int alSetConfig(struct port *p, struct config *c) { if (!p || !c) return fail(AL_BAD_PORT); p->c.format = c->format; p->c.width = c->width; p->c.max = c->max; return 0; }
+/* the number of the next frame that the program writes, and which frame is heard at what time (nanoseconds) */
+int alGetFrameNumber(struct port *p, uint64_t *n) { if (!p) return fail(AL_BAD_PORT); if (n) ST8((uintptr_t)n, (uint64_t)p->frames, 0); return 0; }
+int alGetFrameTime(struct port *p, uint64_t *n, uint64_t *t)
+{
+    if (!p) return fail(AL_BAD_PORT);
+    if (n) ST8((uintptr_t)n, (uint64_t)(p->frames - alGetFilled(p)), 0);
+    if (t) ST8((uintptr_t)t, (uint64_t)(now() * 1e9), 0);
+    return 0;
+}
 int alGetStatus(struct port *p) { (void)p; return 0; }
 
 /* parameters: struct { int param; 64-bit value; short sizeIn, sizeOut; } */
@@ -232,6 +242,8 @@ long ALwritesamps(struct port *p, void *b, long n) { return p ? alWriteFrames(p,
 long ALreadsamps(struct port *p, void *b, long n) { return p ? alReadFrames(p, b, (int)(n / p->c.channels)) : -1; }
 long ALgetfilled(struct port *p) { return p ? (long)alGetFilled(p) * p->c.channels : -1; }
 long ALgetfillable(struct port *p) { return p ? (long)alGetFillable(p) * p->c.channels : -1; }
+int ALsetfillpoint(struct port *p, long n) { return p ? alSetFillPoint(p, (int)(n / p->c.channels)) : fail(AL_BAD_PORT); }
+long ALgetfillpoint(struct port *p) { return p ? (long)alGetFillPoint(p) * p->c.channels : -1; }
 int ALgetfd(struct port *p) { return alGetFD(p); }
 struct config *ALgetconfig(struct port *p) { return alGetConfig(p); }
 int ALsetconfig(struct port *p, struct config *c) { return alSetConfig(p, c); }
