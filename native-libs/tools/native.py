@@ -161,6 +161,16 @@ def real(name):
     return p.resolve().name if p else name
 
 
+def needs(elf):
+    """the libraries a file needs; for one that is nothing but a list of others (libmovie.so), those"""
+    out = []
+    for n in elf.needed:
+        p = find_lib(n)
+        e = Elf(str(p)) if p and is_n32(p) else None
+        out += needs(e) if e and e.needed and not any(s['flags'] & 4 and s['size'] for s in e.sec) else [n]
+    return list(dict.fromkeys(out))
+
+
 def is_n32(p):
     try:
         b = open(p, 'rb').read(52)
@@ -189,7 +199,7 @@ def needed_by(libs, todo):
         if n in libs or n in NATIVE or n in OURS or not is_n32(p):
             continue
         libs[n] = p.resolve()
-        todo += Elf(str(p)).needed + inst.BY_NAME.get(n, [])
+        todo += needs(Elf(str(p))) + inst.BY_NAME.get(n, [])
     return libs
 
 
@@ -282,7 +292,7 @@ def layer():
             print('stand-in:', name, flush=True)
             c = BASE / ('gen_%s.c' % name[:-3])
             must(['python3', MEM / 'gl/gen_libgl.py'] + [gfx / f for f in files] + [c])
-            must(['gcc', '-m32', '-O1', '-fPIC', '-w', '-fno-builtin', '-shared', '-Wl,-soname,' + name, '-o', BASE / name, c, MEM / 'gl/index.c', '-lX11', '-ldl'])
+            must(['gcc', '-m32', '-O1', '-fPIC', '-w', '-fno-builtin', '-shared', '-Wl,-soname,' + name, '-o', BASE / name, c, MEM / 'gl/index.c', '-lX11', '-ldl', '-lm'])
             rebase(BASE / name)
     if newer(BASE / 'libaudio.so.1', MEM / 'audio', LIFT / 'lift64_mem.h'):
         print('stand-in: libaudio.so.1', flush=True)
@@ -292,12 +302,58 @@ def layer():
 
 
 # ---- lift and link --------------------------------------------------------------------------------------------------------------
+PIECE = int(os.environ.get('PIECE_MB', 48)) << 20      # so much C at a time: the compiler takes some 40 bytes of memory for each byte of it
+
+
+def cut(code):
+    """code.c of a big file in pieces that compile on their own: each has the declarations, some of the functions, and those functions' entries and
+    names (an alias has to be where its function is); what is there once (tables' constructors, the states of the data) goes into the last."""
+    if code.stat().st_size <= PIECE * 3 // 2:
+        return [code]
+    lines = code.read_text().split('\n')
+    body = re.compile(r'uint64_t f_([0-9a-f]+)\((?:.*\)$|[^;]*\) \{ abort\(\); \} /\*)')      # the second kind: one that was not lifted
+    first = next(k for k, l in enumerate(lines) if body.match(l))
+    once = lambda l: l.startswith('static void __attribute__((constructor')
+    head, rest = [l for l in lines[:first] if not once(l)], [l for l in lines[:first] if once(l)]
+    k, funcs, extra = first, {}, {}
+    while k < len(lines):
+        m = body.match(lines[k])
+        if m:
+            e = k
+            while lines[k][-1] == ')' and lines[e] != '}':
+                e += 1
+            funcs[m[1]] = lines[k:e + 1]
+            k = e + 1
+            continue
+        m = re.match(r'uint64_t n_([0-9a-f]+)\(', lines[k]) or re.match(r'extern .*__attribute__\(\(alias\("[fn]_([0-9a-f]+)"\)\)\);$', lines[k])
+        if m and m[1] in funcs:
+            extra.setdefault(m[1], []).append(lines[k])
+        elif lines[k]:
+            rest.append(lines[k])
+        k += 1
+    out, now, size, h = [], [], 0, '\n'.join(head) + '\n'
+
+    def put(tail=()):
+        f = code.with_name('code%d.c' % len(out))
+        f.write_text(h + '\n'.join([*now, *tail]) + '\n')
+        out.append(f)
+    for a, b in funcs.items():
+        t = '\n'.join(b + extra.get(a, []))
+        if size and size + len(t) > PIECE:
+            put()
+            now, size = [], 0
+        now.append(t)
+        size += len(t)
+    put(rest)
+    return out
+
+
 class Item:
     """One library or program on its way from MIPS to i386."""
     def __init__(self, name, path, prog):
         self.name, self.path, self.prog = name, path, prog
         self.elf = Elf(str(path))
-        self.needed = [real(n) for n in self.elf.needed]
+        self.needed = [real(n) for n in needs(self.elf)]
         self.dir = WORK / (('prog/' if prog else 'lib/') + re.sub(r'\W', '_', name))
         self.dir.mkdir(parents=True, exist_ok=True)
         self.sp = SPECIAL.get('bin/' + name if prog else name, {})
@@ -338,18 +394,31 @@ class Item:
             if not m:
                 raise Failed('not lifted: ' + (r.stderr.strip().splitlines() or ['?'])[-1][:200])
             self.funcs = '%s/%s' % (m[2], m[1])
-            cost = min(BUDGET, 1 + (d / 'code.c').stat().st_size // (12 << 20))
-            with _cv:
-                while _used + cost > BUDGET:
-                    _cv.wait()
-                _used += cost
-            try:
-                r = run(['gcc'] + CF + ['-c', d / 'code.c', '-o', d / 'code.o'], log)
-            finally:
+            pieces = cut(d / 'code.c')
+
+            def compiled(c):
+                global _used
+                cost = min(BUDGET, 1 + c.stat().st_size // (24 << 20))
                 with _cv:
-                    _used -= cost
-                    _cv.notify_all()
-            if r.returncode or run(['gcc', '-m32', '-c', d / 'data.s', '-o', d / 'data.o'], log).returncode:
+                    while _used + cost > BUDGET:
+                        _cv.wait()
+                    _used += cost
+                try:
+                    with open(c.with_suffix('.txt'), 'w') as l:
+                        return run(['gcc'] + CF + ['-c', c, '-o', c.with_suffix('.o')], l).returncode
+                finally:
+                    with _cv:
+                        _used -= cost
+                        _cv.notify_all()
+            with ThreadPoolExecutor(len(pieces)) as ex:
+                bad = any([*ex.map(compiled, pieces)])
+            if not bad and len(pieces) > 1:
+                bad = run(['ld', '-m', 'elf_i386', '-r', *[c.with_suffix('.o') for c in pieces], '-o', d / 'code.o'], log).returncode
+            for c in pieces:
+                log.write(c.with_suffix('.txt').read_text())
+                for f in (c.with_suffix('.txt'),) + ((c, c.with_suffix('.o')) if len(pieces) > 1 and not bad else ()):
+                    f.unlink(missing_ok=True)
+            if bad or run(['gcc', '-m32', '-c', d / 'data.s', '-o', d / 'data.o'], log).returncode:
                 raise Failed('not compiled, see %s' % (d / 'log.txt'))
             if run(['ld', '-m', 'elf_i386', '-r', d / 'code.o', d / 'data.o', '-o', d / 'all.o'], log).returncode:
                 raise Failed('not joined, see %s' % (d / 'log.txt'))
@@ -618,7 +687,7 @@ def test():
     for c in sorted((MEM / 'tests').glob('n32_*.c')):
         exe = WORK / c.stem
         must(['gcc', '-m32', '-msse2', '-mfpmath=sse', '-malign-double', '-O1', '-w', '-o', exe, c, '-L' + str(BASE), '-l:libc.so.1', '-lX11', '-lpthread', '-Wl,-rpath,' + str(BASE)])
-        r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
+        r = subprocess.run([str(exe), str(exe) + ".out"], capture_output=True, text=True, timeout=60)     # a file to write, for those that want one
         fails = [l for l in (r.stdout + r.stderr).splitlines() if l.startswith('BAD')]
         print('%-4s %s' % ('ok' if not r.returncode and not fails else 'BAD', c.name), *fails[:5], sep='\n     ' if fails else ' ')
         bad += bool(r.returncode or fails)

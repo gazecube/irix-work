@@ -11,6 +11,7 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <GL/gl.h>
 #include <GL/glx.h>
 #include <X11/Xutil.h>
@@ -393,7 +394,92 @@ void glIndexsv(const GLshort *i) { indexed(*i & 255); }
 void glClearIndex(GLfloat i) { if (cur) REAL(glClearColor)(i / 255, 0, 0, 1); else REAL(glClearIndex)(i); }
 void glIndexMask(GLuint m) { if (cur) REAL(glColorMask)((m & 255) != 0, 0, 0, 0); else REAL(glIndexMask)(m); }
 
-void glBegin(GLenum m) { if (cur) cur->w->dirty = 1; REAL(glBegin)(m); }
+/*
+ * Moving between the points of a strip.  IRIS GL took pushmatrix, translate, rotate and the like between bgntmesh and endtmesh (the
+ * ribbons of ElectroPaint are made that way); OpenGL refuses them there, and all points would fall on one place.  So from the first
+ * such call to glEnd the movement is kept here, and the points and normals are moved before they are handed on.
+ */
+static struct { int on, used, depth, under; float m[33][16]; } in;       /* m: the movement since glBegin, and what was pushed */
+static GLenum matrix_mode = GL_MODELVIEW;
+static int moving(void)                                                 /* is this call one for here? */
+{
+    static const float one[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+    if (!in.on || matrix_mode != GL_MODELVIEW) return 0;
+    if (!in.used) { in.used = 1; in.depth = in.under = 0; memcpy(in.m[0], one, sizeof one); }
+    return 1;
+}
+static void by(const float *b)
+{
+    float r[16], *a = in.m[in.depth];
+    int i, k;
+    for (i = 0; i < 4; i++) for (k = 0; k < 4; k++) r[4 * i + k] = a[k] * b[4 * i] + a[4 + k] * b[4 * i + 1] + a[8 + k] * b[4 * i + 2] + a[12 + k] * b[4 * i + 3];
+    memcpy(a, r, sizeof r);
+}
+static void point(float x, float y, float z, float w)
+{
+    const float *m = in.m[in.depth];
+    REAL(glVertex4f)(m[0] * x + m[4] * y + m[8] * z + m[12] * w, m[1] * x + m[5] * y + m[9] * z + m[13] * w,
+                     m[2] * x + m[6] * y + m[10] * z + m[14] * w, m[3] * x + m[7] * y + m[11] * z + m[15] * w);
+}
+void glPushMatrix(void)
+{
+    if (!moving()) { REAL(glPushMatrix)(); return; }
+    if (in.depth < 32) { memcpy(in.m[in.depth + 1], in.m[in.depth], sizeof in.m[0]); in.depth++; }
+}
+void glPopMatrix(void)
+{
+    if (!moving()) { REAL(glPopMatrix)(); return; }
+    if (in.depth) in.depth--;
+    else { in.used = 0; moving(); in.under++; }                          /* belongs to a push before glBegin: done after glEnd */
+}
+void glMultMatrixf(const GLfloat *m) { if (moving()) by(m); else REAL(glMultMatrixf)(m); }
+void glTranslatef(GLfloat x, GLfloat y, GLfloat z)
+{
+    if (moving()) by((float[16]){ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1 });
+    else REAL(glTranslatef)(x, y, z);
+}
+void glScalef(GLfloat x, GLfloat y, GLfloat z)
+{
+    if (moving()) by((float[16]){ x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, 1 });
+    else REAL(glScalef)(x, y, z);
+}
+void glRotatef(GLfloat a, GLfloat x, GLfloat y, GLfloat z)
+{
+    float l = sqrtf(x * x + y * y + z * z), c, s, d;
+    if (!moving()) { REAL(glRotatef)(a, x, y, z); return; }
+    if (!l) return;
+    x /= l; y /= l; z /= l; c = cosf(a * (float)M_PI / 180); s = sinf(a * (float)M_PI / 180); d = 1 - c;
+    by((float[16]){ x * x * d + c, y * x * d + z * s, x * z * d - y * s, 0, x * y * d - z * s, y * y * d + c, y * z * d + x * s, 0,
+                    x * z * d + y * s, y * z * d - x * s, z * z * d + c, 0, 0, 0, 0, 1 });
+}
+void glMatrixMode(GLenum m) { if (!in.on) matrix_mode = m; REAL(glMatrixMode)(m); }
+void glNormal3fv(const GLfloat *n)
+{
+    const float *m = in.m[in.depth];
+    if (!in.used) { REAL(glNormal3fv)(n); return; }                      /* with the cofactors: right for scaled ones too */
+    REAL(glNormal3f)((m[5] * m[10] - m[6] * m[9]) * n[0] + (m[6] * m[8] - m[4] * m[10]) * n[1] + (m[4] * m[9] - m[5] * m[8]) * n[2],
+                     (m[2] * m[9] - m[1] * m[10]) * n[0] + (m[0] * m[10] - m[2] * m[8]) * n[1] + (m[1] * m[8] - m[0] * m[9]) * n[2],
+                     (m[1] * m[6] - m[2] * m[5]) * n[0] + (m[2] * m[4] - m[0] * m[6]) * n[1] + (m[0] * m[5] - m[1] * m[4]) * n[2]);
+}
+#define POINT2(s, T) void glVertex2##s(T x, T y) { if (in.used) point(x, y, 0, 1); else REAL(glVertex2##s)(x, y); } \
+    void glVertex2##s##v(const T *v) { if (in.used) point(v[0], v[1], 0, 1); else REAL(glVertex2##s##v)(v); }
+#define POINT3(s, T) void glVertex3##s(T x, T y, T z) { if (in.used) point(x, y, z, 1); else REAL(glVertex3##s)(x, y, z); } \
+    void glVertex3##s##v(const T *v) { if (in.used) point(v[0], v[1], v[2], 1); else REAL(glVertex3##s##v)(v); }
+#define POINT4(s, T) void glVertex4##s(T x, T y, T z, T w) { if (in.used) point(x, y, z, w); else REAL(glVertex4##s)(x, y, z, w); } \
+    void glVertex4##s##v(const T *v) { if (in.used) point(v[0], v[1], v[2], v[3]); else REAL(glVertex4##s##v)(v); }
+POINT2(f, GLfloat) POINT2(i, GLint) POINT2(s, GLshort) POINT2(d, GLdouble)
+POINT3(f, GLfloat) POINT3(i, GLint) POINT3(s, GLshort) POINT3(d, GLdouble)
+POINT4(f, GLfloat) POINT4(i, GLint) POINT4(s, GLshort) POINT4(d, GLdouble)
+void glBegin(GLenum m) { if (cur) cur->w->dirty = 1; in.on = 1; in.used = 0; REAL(glBegin)(m); }
+void glEnd(void)
+{
+    REAL(glEnd)();
+    in.on = 0;
+    if (!in.used) return;
+    in.used = 0;                                                        /* what is left of the movement holds for what follows */
+    while (in.under) { REAL(glPopMatrix)(); in.under--; }
+    REAL(glMultMatrixf)(in.m[0]);
+}
 void glClear(GLbitfield m) { if (cur) cur->w->dirty = 1; REAL(glClear)(m); }
 void glRectf(GLfloat a, GLfloat b, GLfloat c, GLfloat d) { if (cur) cur->w->dirty = 1; REAL(glRectf)(a, b, c, d); }
 void glRecti(GLint a, GLint b, GLint c, GLint d) { if (cur) cur->w->dirty = 1; REAL(glRecti)(a, b, c, d); }
