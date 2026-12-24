@@ -14,6 +14,7 @@
 #include <GL/gl.h>
 #include <GL/glx.h>
 #include <X11/Xutil.h>
+#include <dlfcn.h>
 #include <X11/Xatom.h>
 #include <string.h>
 
@@ -234,6 +235,35 @@ static void empty(void)
     REAL(glPopAttrib)();
 }
 
+/* Events that the host's OpenGL has read along with its own: the layer's select() asks for them here. */
+extern int (*XESetCloseDisplay(Display *, int, int (*)(Display *, XExtCodes *)))(Display *, XExtCodes *);
+static Display *drawn_on[4];
+static int events_waiting(int fd)
+{
+    int i;
+    for (i = 0; i < 4; i++)
+        if (drawn_on[i] && ConnectionNumber(drawn_on[i]) == fd) return XEventsQueued(drawn_on[i], QueuedAfterReading) > 0;
+    return 0;
+}
+static int display_closed(Display *d, XExtCodes *codes)
+{
+    int i;
+    for (i = 0; i < 4; i++) if (drawn_on[i] == d) drawn_on[i] = NULL;
+    return 0;
+}
+static void remember(Display *d)
+{
+    int (**ask)(int) = dlsym(RTLD_DEFAULT, "irix_fd_waiting"), i;
+    XExtCodes *codes;
+    if (!ask) return;
+    for (i = 0; i < 4; i++) if (drawn_on[i] == d) return;
+    for (i = 0; i < 4 && drawn_on[i]; i++) ;
+    if (i == 4 || !(codes = XAddExtension(d))) return;
+    XESetCloseDisplay(d, codes->extension, display_closed);
+    drawn_on[i] = d;
+    *ask = events_waiting;
+}
+
 Bool glXMakeCurrent(Display *d, GLXDrawable w, GLXContext c)
 {
     struct ci *p = c ? find(c) : NULL;
@@ -241,6 +271,7 @@ Bool glXMakeCurrent(Display *d, GLXDrawable w, GLXContext c)
     Bool ok;
     int new, twice;
     if (cur && cur->w->dirty && (cur != p || cur->w->win != w)) glFlush();
+    if (d && c) remember(d);
     if (!p) {
         cur = NULL;
         if ((ok = REAL(glXMakeCurrent)(d, w, c))) first_use(c);

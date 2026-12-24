@@ -95,6 +95,13 @@ int irix_ioctl(int fd, int req, ...)
         case 113: hreq = TIOCNOTTY; break;
         case 114: hreq = TIOCSTI; break;
         }
+    } else if (q == 0x4004730a || q == 0x4004667f) {            /* SIOCNREAD, FIONREAD: how many bytes are there to read?  IRIS GL asks so for events */
+        int left = 0;
+        r = ioctl(fd, FIONREAD, &left);
+        SETERR();
+        if (!r && !left && irix_fd_waiting && irix_fd_waiting(fd)) left = 32;      /* read already, see irix_select: an event's size */
+        if (!r) ST4(a, left, 0);
+        return r;
     } else if (q == 0x40087468 || q == 0x5468) {                /* window size: four shorts, the same on both sides */
         struct winsize w;
         r = ioctl(fd, TIOCGWINSZ, &w);

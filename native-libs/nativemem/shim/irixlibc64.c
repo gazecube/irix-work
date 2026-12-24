@@ -784,6 +784,9 @@ static void fdset_native(fd_set *s, int n)
     static const uint16_t word[] = {0, 4, 0xffff};
     if (s && n > 0) lm_conv((uintptr_t)s, word, 4, (unsigned)(n + 31) / 32);
 }
+/* Is there something for this descriptor that was read already?  The host's OpenGL reads the connection to the X server to hear when a
+ * picture was shown, and leaves the events it meets in Xlib's queue; IRIS GL asks only the descriptor.  Set by libGL.so. */
+int (*irix_fd_waiting)(int fd);
 int irix_select(int n, fd_set *r, fd_set *w, fd_set *e, struct itimeval *t)
 {
     struct timeval h;
@@ -795,6 +798,21 @@ int irix_select(int n, fd_set *r, fd_set *w, fd_set *e, struct itimeval *t)
     }
     /* the descriptor sets are arrays of 32-bit words; lifted code may have set a bit with a byte store */
     fdset_native(r, n); fdset_native(w, n); fdset_native(e, n);
+    if (irix_fd_waiting && r) {
+        fd_set here;
+        int fd, k = 0;
+        FD_ZERO(&here);
+        for (fd = 0; fd < n && fd < FD_SETSIZE; fd++)
+            if (FD_ISSET(fd, r) && irix_fd_waiting(fd)) { FD_SET(fd, &here); k++; }
+        if (k) {                                    /* no waiting then, only a look at the others */
+            h.tv_sec = h.tv_usec = 0;
+            x = select(n, r, w, e, &h);
+            if (x < 0) x = 0;
+            for (fd = 0; fd < n && fd < FD_SETSIZE; fd++)
+                if (FD_ISSET(fd, &here) && !FD_ISSET(fd, r)) { FD_SET(fd, r); x++; }
+            return x;
+        }
+    }
     x = select(n, r, w, e, t ? &h : 0);
     SETERR();
     return x;

@@ -239,6 +239,11 @@ int ustat(uint32_t dev, unsigned char *o)               /* N32/N64: free blocks 
 extern int optind, optopt;
 extern char *optarg;
 void getoptreset(void) { optind = 1; optarg = 0; optopt = 0; }
+/* rand: 0 to 32767 and SGI's sequence.  Programs divide by 32767; the host's numbers go up to 2147483647. */
+static unsigned rand_now = 1;
+int irix_rand(void) { rand_now = rand_now * 1103515245u + 12345; return rand_now >> 16 & 32767; }
+void irix_srand(unsigned n) { rand_now = n; }
+int irix_rand_r(unsigned *n) { *n = *n * 1103515245u + 12345; return *n >> 16 & 32767; }
 long irix_sysconf(int n)                                /* IRIX's _SC_ numbers */
 {
     static const short map[] = { -1, _SC_ARG_MAX, _SC_CHILD_MAX, _SC_CLK_TCK, _SC_NGROUPS_MAX, _SC_OPEN_MAX, _SC_JOB_CONTROL, _SC_SAVED_IDS,
