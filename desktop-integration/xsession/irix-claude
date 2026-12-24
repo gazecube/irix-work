@@ -99,6 +99,10 @@ def main():
     env = dict(os.environ)
     if os.path.exists(SGI_KEYCODES):
         env["LD_PRELOAD"] = SGI_KEYCODES
+    # the app starts the shell of its terminal with -l.  csh takes that, SGI's
+    # ksh88 does not ("bad option") and the terminal closes at once
+    if os.path.basename(env.get("SHELL", "")) in ("ksh", "ksh88") and shutil.which("bash"):
+        env["SHELL"] = shutil.which("bash")
     subprocess.Popen([exe] + args, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      env=env,
@@ -113,17 +117,24 @@ def main():
     root = d.screen().root
     deadline = time.time() + (5 if was_running else 60)
     seen = False
+    # Going through all windows costs thousands of requests: only when a window
+    # appeared (the server tells), and now and then in case one was missed.
+    root.change_attributes(event_mask=X.SubstructureNotifyMask)
+    known, look, last = {}, True, 0
     while True:
         try:
-            found = False
-            for w in client_windows(root):
-                found = True
+            while d.pending_events():
+                look = d.next_event().type in (X.MapNotify, X.ReparentNotify) or look
+            if look or not seen or time.time() - last > 60:
+                known = {w.id: w for w in client_windows(root)}
+                look, last = False, time.time()
+            for w in list(known.values()):
                 try:
                     fix(d, w)
                 except error.XError:
-                    pass
+                    del known[w.id]
             d.sync()
-            seen = seen or found
+            seen = seen or bool(known)
         except error.XError:
             pass
         if seen and not claude_running():

@@ -4,6 +4,9 @@
 # or by /usr/bin/X11/endsession.
 LOG=$HOME/.local/state/sgi-session.log
 mkdir -p "$HOME/.local/state"
+# the logs of the last two logins stay, to see why one ended
+[ -f "$LOG.1" ] && mv "$LOG.1" "$LOG.2"
+[ -f "$LOG" ] && mv "$LOG" "$LOG.1"
 exec > "$LOG" 2>&1
 for f in /bin/bsh /var/X11/xdm/Xsession.dt /usr/bin/X11/reaper; do
 	[ -r $f ] || { echo "missing: $f"; exit 1; }
