@@ -637,13 +637,14 @@ int lift_printf(const char *fmt, const uint64_t *r) { uintptr_t iap = (uintptr_t
 int lift_fprintf(struct ifile *f, const char *fmt, const uint64_t *r) { uintptr_t iap = (uintptr_t)r; VA(fmt, 2); FILE *h = host_of(f); int n = vfprintf(h, fmt, ap); sync_flags(f, h); return n; }
 int lift_sprintf(char *s, const char *fmt, const uint64_t *r) { uintptr_t iap = (uintptr_t)r; VA(fmt, 2); int n = vsprintf(s, fmt, ap); lm_raw(s, (long)n + 1); return n; }
 int lift_snprintf(char *s, size_t n, const char *fmt, const uint64_t *r) { uintptr_t iap = (uintptr_t)r; VA(fmt, 2); int w = vsnprintf(s, n, fmt, ap); if (n) lm_raw(s, w < 0 ? 1 : (size_t)w < n ? (long)w + 1 : (long)n); return w; }
+#include "irixlibc_marks.inc"
 int irix_fscanf(struct ifile *f, const char *fmt, ...)
 {
     FILE *h = host_of(f);
     va_list ap;
     int r;
     va_start(ap, fmt);
-    r = vfscanf(h, fmt, ap);
+    r = scan_marks(scan_file, h, fmt, ap);
     va_end(ap);
     sync_flags(f, h);
     return r;
@@ -1233,7 +1234,7 @@ void *__rld_obj_head;
 /* the long double helpers: the lifter computes direct calls in place (lift_n64.py); these stand behind the GOT
  * slots only, for a call through a pointer, which nothing is known to make */
 NOT_HERE(__q_add) NOT_HERE(__q_sub) NOT_HERE(__q_mul) NOT_HERE(__q_div) NOT_HERE(__q_eq) NOT_HERE(__q_ge)
-NOT_HERE(__q_gt) NOT_HERE(__q_le) NOT_HERE(__q_lt) NOT_HERE(atold) NOT_HERE(__dcis) NOT_HERE(__rcis)
+NOT_HERE(__q_flotj) NOT_HERE(__dble_q) NOT_HERE(__q_ext) NOT_HERE(__q_extd) NOT_HERE(__ji_qint) NOT_HERE(__q_gt) NOT_HERE(__q_le) NOT_HERE(__q_lt) NOT_HERE(atold) NOT_HERE(__dcis) NOT_HERE(__rcis)
 
 /* sgidladd: dlopen that adds the object's symbols to the global scope; sginap: sleep for a number of clock ticks */
 /* dlopen as rld does it: the name as it is, then with the version behind it (libfile.so is libfile.so.1 on disk), and
@@ -1265,7 +1266,7 @@ long BSDtelldir(void *d) { return telldir(d); }
 /* ---- Smaller pieces programs ask for ----------------------------------------------------------------------------- */
 int _mplib_get_thread_type(void) { return 0; }                 /* not an MP library thread */
 char *gettxt(const char *id, const char *dflt) { (void)id; return (char *)dflt; }   /* no message catalogues */
-int _doscan(struct ifile *f, const char *fmt, uintptr_t iap) { VA(fmt, 1); FILE *h = host_of(f); int r = vfscanf(h, fmt, ap); sync_flags(f, h); return r; }
+int _doscan(struct ifile *f, const char *fmt, uintptr_t iap) { VA(fmt, 1); FILE *h = host_of(f); int r = scan_marks(scan_file, h, fmt, ap); sync_flags(f, h); return r; }
 int _daemonize(int flags, int fd1, int fd2, int fd3) { (void)flags; (void)fd1; (void)fd2; (void)fd3; return daemon(1, 1); }
 /* sys_errlist: the host's messages; the numbers are not translated yet (IRIX and Linux agree up to 34) */
 /* (under irix_ names: the host libc still carries symbols of the plain names) */
@@ -1323,8 +1324,34 @@ static long host_inventory(long what, struct irix_invent *to, size_t bytes)
         to[i] = (struct irix_invent){ 0, r[i].inv_class, r[i].inv_type, r[i].inv_controller, r[i].inv_unit, r[i].inv_state };
     return (long)(n * sizeof *to);
 }
+/* SGI_SYSID while the kernel does not answer it: this machine's own number, from its network card's address, as SGI's desktop
+ * machines had it (the last four bytes).  64 bytes, the number first. */
+#include <dirent.h>
+static int host_sysid(uintptr_t to)
+{
+    DIR *d = opendir("/sys/class/net");
+    struct dirent *e;
+    char best[256] = "", p[600];
+    unsigned m[6];
+    FILE *f;
+    int k, ok = 0;
+    while (d && (e = readdir(d))) {                                    /* a real card, not a tunnel; always the same one */
+        snprintf(p, sizeof p, "/sys/class/net/%.255s/device", e->d_name);
+        if (e->d_name[0] != '.' && !access(p, F_OK) && (!*best || strcmp(e->d_name, best) < 0)) snprintf(best, sizeof best, "%.255s", e->d_name);
+    }
+    if (d) closedir(d);
+    snprintf(p, sizeof p, "/sys/class/net/%.255s/address", best);
+    if (*best && (f = fopen(p, "r"))) { ok = fscanf(f, "%x:%x:%x:%x:%x:%x", m, m + 1, m + 2, m + 3, m + 4, m + 5) == 6; fclose(f); }
+    if (!ok) return -1;
+    for (k = 0; k < 64; k += 4) ST4(to + (uintptr_t)k, k ? 0 : m[2] << 24 | m[3] << 16 | m[4] << 8 | m[5], 0);
+    return 0;
+}
 long syssgi(long a, long b, long c, long d, long e, long f)
 {
+    if (a == 1 && b && syscall(IRIX_NR_syssgi, a, b, c, d, e, f) == -1 && errno == ENOSYS) {      /* SGI_SYSID */
+        errno = 0;
+        if (!host_sysid((uintptr_t)b)) return 0;
+    }
     if (a == 5 && syscall(IRIX_NR_syssgi, a, b, c, d, e, f) == -1 && errno == ENOSYS) {      /* SGI_INVENT */
         errno = 0;
         return host_inventory(b, (struct irix_invent *)c, (size_t)d);
@@ -1332,13 +1359,104 @@ long syssgi(long a, long b, long c, long d, long e, long f)
     return kcall(IRIX_NR_syssgi, "syssgi", a, b, c, d, e, f);
 }
 long _syssgi(long a, long b, long c, long d, long e, long f) __attribute__((alias("syssgi")));
+/* where IRIX's system calls end up when they fail: the number of the error is kept, the result is -1 */
+long _cerror(long e) { irix_errno = (int)e; return -1; }
+/* a system call that a program makes itself instead of through libc; the converter turns the whole stub into this */
+int32_t lift_syscall(int32_t nr, int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f)
+{
+    if (nr == 1040) return (int32_t)syssgi(a, b, c, d, e, f);
+    if (getenv("IRIX_KTRACE")) fprintf(stderr, "libc.so.1: system call %d of the program itself is not provided\n", nr);
+    return (int32_t)_cerror(89);                                       /* IRIX's ENOSYS */
+}
+/*
+ * sysmp(MP_SAGET) while the kernel does not answer it, from /proc/meminfo: struct rminfo (in pages) and the kernel's heap in struct minfo;
+ * the other tables are zero.  As in IRIX, free memory is what no program has, with the clean part of the file cache but not the files that are
+ * mapped (they belong to those programs), the buffers and what is still to be written; what neither the programs nor the cache have is the
+ * kernel's.
+ */
+static long host_saget(int what, uintptr_t to, long size)
+{
+    enum { FREE, TOTAL, BUFFERS, SWAPFREE, DIRTY, WRITEBACK, TABLES, CACHED, SRECLAIM, SUNRECLAIM, SHMEM, MAPPED, ANON, N };
+    static const char *const names[N] = { "MemFree:", "MemTotal:", "Buffers:", "SwapFree:", "Dirty:", "Writeback:", "PageTables:", "Cached:",
+        "SReclaimable:", "SUnreclaim:", "Shmem:", "Mapped:", "AnonPages:" };
+    long long v[N] = { 0 }, page = getpagesize() / 1024, avail, dirty, kernel;
+    char l[128];
+    long k, i;
+    FILE *f;
+    if (size < 0 || !to) { errno = EINVAL; SETERR(); return -1; }
+    for (k = 0; k + 4 <= size; k += 4) ST4(to + (uintptr_t)k, 0, 0);
+    if (what != 8 && what != 2) return 0;
+    if (!(f = fopen("/proc/meminfo", "r"))) { SETERR(); return -1; }
+    while (fgets(l, sizeof l, f)) for (i = 0; i < N; i++) if (!strncmp(l, names[i], strlen(names[i]))) v[i] = atoll(l + strlen(names[i])) / page;
+    fclose(f);
+    errno = 0;
+    if (what == 2) { if (size >= 104) ST4(to + 100, (uint32_t)(v[SUNRECLAIM] * page * 1024), 0); return 0; }      /* MPSA_MINFO: heapmem, bytes */
+    dirty = v[DIRTY] + v[WRITEBACK];
+    avail = v[FREE] + v[CACHED] + v[SRECLAIM] - v[SHMEM] - v[MAPPED] - dirty;
+    if (avail < v[FREE]) avail = v[FREE];
+    kernel = v[TOTAL] - v[FREE] - v[BUFFERS] - v[CACHED] - v[SRECLAIM] - v[ANON];
+    if (kernel < 0) kernel = 0;
+    {   /* free, swappable, real, buffers, all of it, delayed writes, page tables, streams, chunks, dirty, empty, unlocked */
+        const long long r[12] = { avail, avail + v[SWAPFREE], v[TOTAL] - kernel - v[BUFFERS], v[BUFFERS], v[TOTAL], 0, v[TABLES], 0, 0, dirty, v[FREE], avail };
+        for (i = 0; i < 12 && 4 * i + 4 <= size; i++) ST4(to + 4 * (uintptr_t)i, (uint32_t)r[i], 0);
+    }
+    return 0;
+}
 long sysmp(long a, long b, long c, long d, long e, long f)
 {
     if ((a == 1 || a == 2) && syscall(IRIX_NR_sysmp, a, b, c, d, e, f) == -1 && errno == ENOSYS) {      /* MP_NPROCS, MP_NAPROCS */
         errno = 0;
         return irix_kinfo_nprocs();
     }
+    if (a == 10 && syscall(IRIX_NR_sysmp, a, b, c, d, e, f) == -1 && errno == ENOSYS) {      /* MP_SAGET */
+        errno = 0;
+        return host_saget((int)b, (uintptr_t)c, d);
+    }
+    if (a == 9 && syscall(IRIX_NR_sysmp, a, b, c, d, e, f) == -1 && errno == ENOSYS) {      /* MP_SASZ: size of a table of MP_SAGET */
+        errno = b == 1 || b == 2 || b == 8 ? 0 : EINVAL;
+        if (errno) { SETERR(); return -1; }
+        return b == 1 ? 276 : b == 2 ? 192 : 48;
+    }
+    if (a == 8 && syscall(IRIX_NR_sysmp, a, b, c, d, e, f) == -1 && errno == ENOSYS) { errno = 0; return 0; }     /* MP_KERNADDR: there is no /dev/kmem to use one with */
     return kcall(IRIX_NR_sysmp, "sysmp", a, b, c, d, e, f);
+}
+/* swapctl: the swap areas and their sums from /proc/swaps and /proc/meminfo.  The sums are blocks of 512 bytes (off_t); SC_LIST fills
+ * { int n; struct { char *path; off_t start, length; long pages, free, flags, vpages, maxpages; short number; signed char pri; } [n]; } */
+int swapctl(int cmd, uintptr_t to)
+{
+    long long total = 0, left = 0, memory = 0, promised = 0, size, used, blocks;
+    long page = getpagesize() / 1024;
+    char l[4400], name[4096], *t;
+    int n = 0, pri, room = 0, list = cmd == 2;
+    FILE *f;
+    if (cmd == 1 || cmd == 3 || (cmd >= 100 && cmd <= 102)) { errno = geteuid() ? EPERM : ENOSYS; SETERR(); return -1; }       /* adding, removing: swapon, swapoff */
+    if (cmd != 2 && cmd != 4 && (cmd < 103 || cmd > 108)) { errno = EINVAL; SETERR(); return -1; }
+    if (cmd != 4 && !to) { errno = EFAULT; SETERR(); return -1; }
+    if (list) room = (int)LD4(to, &(lift_tag){0});
+    if ((f = fopen("/proc/swaps", "r"))) {
+        fgets(l, sizeof l, f);
+        while (fgets(l, sizeof l, f)) if (sscanf(l, "%4095s %*s %lld %lld %d", name, &size, &used, &pri) == 4) {
+            if (list && n < room) {
+                uintptr_t e = to + 8 + 48 * (uintptr_t)n;
+                if ((t = (char *)(uintptr_t)(uint32_t)LD4(e, &(lift_tag){0}))) irix_strcpy(t, name);
+                ST8(e + 8, 0, 0); ST8(e + 16, (uint64_t)size * 2, 0);
+                ST4(e + 24, (uint32_t)(size / page), 0); ST4(e + 28, (uint32_t)((size - used) / page), 0); ST4(e + 32, 0, 0); ST4(e + 36, 0, 0);
+                ST4(e + 40, (uint32_t)(size / page), 0); ST2(e + 44, (uint16_t)n, 0); ST1(e + 46, (uint8_t)pri);
+            }
+            n++; total += size; left += size - used;
+        }
+        fclose(f);
+    }
+    if (list && n > room) { errno = ENOMEM; SETERR(); return -1; }
+    if (cmd == 2 || cmd == 4) return n;
+    if (cmd >= 106 && (f = fopen("/proc/meminfo", "r"))) {
+        while (fgets(l, sizeof l, f)) { sscanf(l, "MemTotal: %lld", &memory); sscanf(l, "Committed_AS: %lld", &promised); }
+        fclose(f);
+    }
+    /* free, largest possible, virtual (Linux has none), promised to programs, swap space, memory and swap together */
+    blocks = 2 * (cmd == 103 ? left : cmd == 104 || cmd == 107 ? total : cmd == 105 ? 0 : cmd == 106 ? promised : memory + total);
+    ST8(to, (uint64_t)blocks, 0);
+    return 0;
 }
 long schedctl(long a, long b, long c, long d, long e, long f) { return kcall(IRIX_NR_schedctl, "schedctl", a, b, c, d, e, f); }
 /* prctl: irixlibc_calls.inc */
@@ -1386,7 +1504,7 @@ struct ifile *irix_freopen(const char *path, const char *mode, struct ifile *f)
 struct ifile *irix_tmpfile(void) { return wrap(tmpfile(), "w+"); }
 int irix_fgetpos(struct ifile *f, long long *pos) { long long p = ftello(host_of(f)); if (p < 0) return -1; *pos = p; return 0; }
 int irix_fsetpos(struct ifile *f, const long long *pos) { return fseeko(host_of(f), (off_t)*pos, SEEK_SET); }
-int irix_vfscanf(struct ifile *f, const char *fmt, uintptr_t iap) { VA(fmt, 1); FILE *h = host_of(f); int r = vfscanf(h, fmt, ap); sync_flags(f, h); return r; }
+int irix_vfscanf(struct ifile *f, const char *fmt, uintptr_t iap) { VA(fmt, 1); FILE *h = host_of(f); int r = scan_marks(scan_file, h, fmt, ap); sync_flags(f, h); return r; }
 int irix_getw(struct ifile *f) { FILE *h = host_of(f); int r = getw(h); sync_flags(f, h); return r; }
 int irix_putw(int w, struct ifile *f) { return putw(w, host_of(f)); }
 
@@ -1488,8 +1606,44 @@ wchar_t *wschr(const wchar_t *s, wchar_t c) { return wcschr(s, c); }
 wchar_t *wsrchr(const wchar_t *s, wchar_t c) { return wcsrchr(s, c); }
 
 /* ---- Capabilities: the state handed back is opaque to the program ----------------------------------------------- */
-void *cap_acquire(int n, const void *caps) { (void)n; (void)caps; return calloc(1, 16); }
-void cap_surrender(void *c) { free(c); }
+/*
+ * Capabilities.  A program that SGI installs setuid root (gmemusage) puts together the rights it needs, gives root up at once, and raises them
+ * only around the calls that need them.  Of those rights Linux has: looking into other processes (CAP_DAC_READ_SEARCH in IRIX's /proc,
+ * CAP_SYS_PTRACE and CAP_DAC_READ_SEARCH here).  Everything else that such a program asks for is let go.
+ */
+#include <linux/capability.h>
+#include <sys/prctl.h>
+static int cap_have, cap_raised;                                        /* the right is there; is it on? */
+static void cap_put(int on)
+{
+    struct __user_cap_header_struct h = { _LINUX_CAPABILITY_VERSION_3, 0 };
+    struct __user_cap_data_struct d[2] = { { 0 } };
+    int e = errno;
+    d[0].permitted = 1u << CAP_SYS_PTRACE | 1u << CAP_DAC_READ_SEARCH;
+    d[0].effective = on ? d[0].permitted : 0;
+    syscall(SYS_capset, &h, d);
+    errno = e;
+}
+static void cap_on(void) { if (cap_have && !cap_raised++) cap_put(1); }
+static void cap_off(void) { if (cap_have && cap_raised && !--cap_raised) cap_put(0); }
+struct irix_cap { int read; };
+void *cap_from_text(const char *t) { struct irix_cap *c = calloc(1, 64); if (c && t) c->read = strstr(t, "CAP_DAC_READ_SEARCH") != 0; return c; }
+int cap_free(void *c) { free(c); return 0; }
+int cap_set_proc(void *v)
+{
+    struct irix_cap *c = v;
+    uid_t u = getuid();
+    if (!c || !c->read || geteuid() || !u) return 0;                    /* only for a setuid root program that somebody else runs */
+    prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0);
+    if (setresuid(u, u, u)) { perror("setresuid"); _exit(1); }
+    cap_have = 1;
+    cap_put(0);
+    prctl(PR_SET_KEEPCAPS, 0, 0, 0, 0);
+    return 0;
+}
+int cap_set_proc_flags(int f) { (void)f; return 0; }                     /* a program started from here gets none of it: so it is on Linux */
+void *cap_acquire(int n, const void *caps) { (void)n; (void)caps; cap_on(); return calloc(1, 64); }
+void cap_surrender(void *c) { cap_off(); free(c); }
 
 /* ---- glob (IRIX glob_t: gl_pathc, gl_pathv, gl_offs, 8 pad words) ----------------------------------------------- */
 #include <glob.h>

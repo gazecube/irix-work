@@ -132,7 +132,18 @@ Status XSGIDeviceControl(Display *d, unsigned device, int count, void *values) {
 Status XSGIMiscConstrainValuator(Display *d) { (void)d; return 0; }
 Status XSGIMiscCycleColorCell(Display *d) { (void)d; return 0; }
 Status XSGIMiscSetThirdCursorColor(Display *d) { (void)d; return 0; }
-XImage *XReadDisplay(Display *d) { (void)d; return NULL; }
+/* what the screen shows, whatever window it belongs to: from the root window, so without overlay planes and the pointer */
+XImage *XReadDisplay(Display *d, Window w, int x, int y, unsigned wide, unsigned high, unsigned long hints, unsigned long *got)
+{
+    Window root = DefaultRootWindow(d), child;
+    XWindowAttributes a;
+    int rx, ry, sw = DisplayWidth(d, DefaultScreen(d)), sh = DisplayHeight(d, DefaultScreen(d));
+    (void)hints;
+    if (got) *got = 0;
+    if (!XGetWindowAttributes(d, w, &a) || !XTranslateCoordinates(d, w, root, x, y, &rx, &ry, &child)) return NULL;
+    if (rx < 0 || ry < 0 || !wide || !high || rx + (int)wide > sw || ry + (int)high > sh) return NULL;
+    return XGetImage(d, root, rx, ry, wide, high, AllPlanes, ZPixmap);
+}
 /* called by SGI's libXi: turns on a mode of SGI's own libX11 */
 void _XSGISetPropertySync(Display *d, int on) { (void)d; (void)on; }
 /* the X authority data, kept for IRIS GL programs that draw on another machine (dgl) */

@@ -43,6 +43,7 @@ PROGS = {
     'wait4wm': '/usr/bin/X11/wait4wm',
     'xwsh': '/usr/sbin/xwsh',
     'fm': '/usr/sbin/fm',
+    'gmemusage': '/usr/sbin/gmemusage',
     'ov': '/usr/sbin/ov',
     'desktop': '/usr/sbin/desktop',
     'background': '/usr/sbin/background',
