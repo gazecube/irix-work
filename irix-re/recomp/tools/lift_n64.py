@@ -108,6 +108,11 @@ for _n, _o in (('add', '+'), ('sub', '-'), ('mul', '*'), ('div', '/')):
 for _n, _o in (('eq', '=='), ('ge', '>='), ('gt', '>'), ('le', '<='), ('lt', '<')):
     SHIM_PROTOS['__q_' + _n] = {'ret': 'qcmp', 'op': _o, 'args': []}
 SHIM_PROTOS['atold'] = {'ret': 'qstr', 'args': []}
+SHIM_PROTOS['__q_flotj'] = {'ret': 'qint', 'args': []}
+SHIM_PROTOS['__dble_q'] = {'ret': 'qdbl', 'args': []}
+SHIM_PROTOS['__q_ext'] = {'ret': 'qextf', 'args': []}
+SHIM_PROTOS['__q_extd'] = {'ret': 'qextd', 'args': []}
+SHIM_PROTOS['__ji_qint'] = {'ret': 'qtoi', 'args': []}
 QUAD_ARGS = "long double a_ = (long double)FD(f[12]) + FD(f[13]), b_ = (long double)FD(f[14]) + FD(f[15]);"
 QUAD_RET = "double h_ = (double)r_; f[0] = DF(h_); f[2] = DF((double)(r_ - h_));"
 ADDR = '(uint64_t)(uintptr_t)%s'              # set by main() for N32: '(uint64_t)(int64_t)(int32_t)(uintptr_t)%s'
@@ -140,7 +145,7 @@ def sx16(v):
 
 
 class Insn:
-    __slots__ = ('addr', 'w', 'op', 'rs', 'rt', 'rd', 'sa', 'fn', 'imm', 'immu')
+    __slots__ = ('addr', 'w', 'op', 'rs', 'rt', 'rd', 'sa', 'fn', 'imm', 'immu', 'ret')
 
     def __init__(self, addr, w):
         self.addr, self.w = addr, w
@@ -152,9 +157,40 @@ class Insn:
         self.fn = w & 63
         self.immu = w & 0xffff
         self.imm = sx16(self.immu)
+        self.ret = w == 0x03e00008            # jr ra; plain_returns finds those that are none
 
 
 BR = {0x04: 'eq', 0x05: 'ne', 0x06: 'lez', 0x07: 'gtz', 0x14: 'eq', 0x15: 'ne', 0x16: 'lez', 0x17: 'gtz'}
+
+
+def plain_returns(insns):
+    """SGI's later compilers also return through another register: ld a3,24(sp); jr a3; or ra,a3,zero.  Such jumps become jr ra."""
+    slots = {i.imm for i in insns if i.op in (0x3f, 0x2b) and i.rs == 29 and i.rt == 31}
+    move = lambda i, to: i.op == 0 and i.fn in (0x21, 0x25, 0x2d) and i.rd == to and 0 in (i.rs, i.rt) and i.w
+    for k, i in enumerate(insns):
+        if i.ret:                                                # and the other way round: short of registers they take ra for the address
+            for j in reversed(insns[max(0, k - 40):k]):         # out of the table of a switch
+                if j.op in (0x23, 0x37) and j.rt == 31:
+                    i.ret = j.rs in (29, 30)
+                    break
+                if j.op == 0 and j.rd == 31 and j.w and j.fn not in (8, 0x18, 0x19, 0x1a, 0x1b) or is_control(j):
+                    break
+        if i.op or i.fn != 8 or i.rs in (0, 31):
+            continue
+        r, d = i.rs, insns[k + 1] if k + 1 < len(insns) else None
+        back = bool(d and move(d, 31) and r in (d.rs, d.rt))
+        for j in [] if back else reversed(insns[max(0, k - 80):k]):
+            if j.op in (0x37, 0x23) and j.rt == r:               # where does the register come from?
+                back = j.rs == 29 and j.imm in slots
+                break
+            if move(j, r):
+                back = 31 in (j.rs, j.rt)
+                break
+            if (j.op == 0 and j.rd == r and j.fn not in (8, 9) and j.w) or (0x08 <= j.op <= 0x0f or 0x18 <= j.op <= 0x27 and j.op != 0x1c) and j.rt == r:
+                break
+        if back:
+            insns[k] = Insn(i.addr, 0x03e00008)
+    return insns
 
 
 def is_branch(i):
@@ -204,7 +240,12 @@ class Image:
         self.a0, self.a1 = min(self.data_lo, self.tlo), max(self.hi, self.thi)      # all of it, whichever comes first
         self.datasecs = data
         self.got_lo = e.pltgot
-        self.got_hi = e.pltgot + PW * (e.local_gotno + e.symtabno - e.gotsym)
+        self.gots = [(e.pltgot, e.pltgot + PW * (e.local_gotno + e.symtabno - e.gotsym))]
+        self.gps = {e.gp}
+        if getattr(e, 'aux_gots', None):          # a big library: several GOTs, each with its own $gp
+            self.gots = [(lo, hi) for lo, hi, _, _ in e.aux_gots]
+            self.gps = {gp for _, _, _, gp in e.aux_gots}
+        self.gp_map, self.gp_unsure = None, []
         self.formed = set()                   # data addresses that the code forms
         self.floats = set()                    # addresses that the code loads into floating-point registers
         self.saved_floats = []
@@ -263,8 +304,9 @@ class Image:
         self.marks = {}                       # field layout -> name of its lm_mark table
         # The GOT itself is data too: code built with large-GOT addressing loads its entries through a computed
         # address.  Every slot becomes a pointer word (key -1 - index); the two reserved slots stay as they are.
-        for idx in range(2, (self.got_hi - self.got_lo) // PW):
-            self.rel.setdefault(self.got_lo + PW * idx, -1 - idx)
+        for lo, hi in self.gots:
+            for a in range(lo + (2 * PW if lo == self.got_lo else 0), hi, PW):
+                self.rel.setdefault(a, -1 - (a - self.got_lo) // PW)
         self.class_recs = []                  # typed class records: (address, size, follow list)
         self.replaced = {}                    # function address -> native function that takes its place
         self.hooks = {}                       # function address -> native function called on entry with a0
@@ -273,6 +315,39 @@ class Image:
         self.wide_used = set()                # lw_NAME symbols referenced
         self.typed = {}                       # data address -> size of the scalar field that starts there
         self.covered = set()                  # 8-byte-aligned chunks that lie inside typed data
+
+    def gp_of(self):
+        """A library with several GOTs has a $gp for each.  -> {function: the one it forms from its address}.  A function that uses $gp without
+        forming it relies on its callers; it stands among functions of its own source file, so it has the one of its neighbours."""
+        if self.gp_map is None:
+            self.gp_map, open_, last = {}, [], None
+            for addr, size in self.funcs:
+                half, found, uses = {}, set(), False
+                for i in (Insn(addr + 4 * k, w) for k, w in enumerate(struct.unpack('>%dI' % (size // 4), self.elf.bytes_at(addr, size)))):
+                    uses |= i.op >= 0x20 and i.rs == 28
+                    if i.op == 0x0f:
+                        half[i.rt] = i.immu << 16
+                    elif i.op in (0x09, 0x19) and i.rs in half:
+                        half[i.rt] = half[i.rs] + i.imm
+                        found |= {(addr + half[i.rt]) & 0xffffffff, half[i.rt] & 0xffffffff} & self.gps
+                assert len(found) < 2, '%#x: two global pointers' % addr
+                if found:
+                    now = found.pop()
+                    for a in open_:
+                        self.gp_map[a] = last or now
+                        if last not in (None, now):
+                            self.gp_unsure.append(a)
+                    open_, last = [], now
+                    self.gp_map[addr] = now
+                elif uses:
+                    open_.append(addr)
+                else:
+                    self.gp_map[addr] = self.elf.gp
+            self.gp_map.update((a, last or self.elf.gp) for a in open_)
+        return self.gp_map
+
+    def in_got(self, a):
+        return any(lo <= a < hi for lo, hi in self.gots)
 
     def syms_wanted(self):
         return {s['name'] for s in self.elf.dynsyms if not s['shndx']}
@@ -409,7 +484,7 @@ class Lifter:
         e = img.elf
         sec = img.text_sec(addr)
         raw = e.data[sec['off'] + addr - sec['addr']:sec['off'] + addr - sec['addr'] + size]
-        self.insns = [Insn(addr + 4 * k, w) for k, w in enumerate(struct.unpack('>%dI' % (size // 4), raw))]
+        self.insns = plain_returns([Insn(addr + 4 * k, w) for k, w in enumerate(struct.unpack('>%dI' % (size // 4), raw))])
         self.by = {i.addr: i for i in self.insns}
         self.name = img.fstart[addr]
         self.dyn = False
@@ -422,12 +497,16 @@ class Lifter:
         self.fixedsym = {}
         self.symflow = {}
         self.at = addr                         # the instruction being written
+        self.gp = self.own_gp()
         self.gpafter = self.gp_states()        # only for a function that borrows $gp as an ordinary register
         if self.gpafter is not None:
             self.tagged.add(28)
         self.fp = any(i.op in (0x11, 0x31, 0x35, 0x39, 0x3d) or (i.op == 0 and i.fn == 1 and i.rd) for i in self.insns)
 
     # ---- helpers ---------------------------------------------------------------------------
+    def own_gp(self):
+        return self.img.elf.gp if len(self.img.gps) == 1 else self.img.gp_of()[self.addr]
+
     def gp_states(self):
         """$gp is saved by the callee here, so the compiler may use it as one more register after saving it.  Follow
         what it holds: 'g' the global pointer, 'l' a part of it, 'x' something else.  None: always the pointer."""
@@ -460,7 +539,7 @@ class Lifter:
             if i.op in (0x09, 0x19):
                 if i.rs == 28 and st == 'l':
                     return 'l'
-                return 'g' if self.K0_upper.get(i.addr) == self.img.elf.gp & 0xffffffff and i.rs != 28 else 'x'
+                return 'g' if self.K0_upper.get(i.addr) == self.gp & 0xffffffff and i.rs != 28 else 'x'
             if i.op in self.LD and i.rs in (29, 30):
                 return 'g' if i.imm in good else 'x'
             if i.op == 0 and i.fn in (0x21, 0x2d) and {i.rs, i.rt} & {25, 31}:
@@ -494,7 +573,7 @@ class Lifter:
                     if not (i.op == 4 and i.rs == i.rt):
                         flow(a + 8, st if is_likely(i) else out)
                 elif i.op == 0 and i.fn == 8:
-                    if i.rs != 31:
+                    if not i.ret:
                         for t in self.img.inner.get(self.addr, ()):
                             flow(t, out)
                 else:
@@ -518,7 +597,7 @@ class Lifter:
         if n == 28 and self.gpafter is not None:
             return 'r28'
         if n == 28:
-            return self.img.addr_c(self.img.elf.gp)
+            return self.img.addr_c(self.gp)
         if n == 29:
             return 'r29' if self.dyn else ADDR % 'frame'
         return 'r%d' % n
@@ -538,7 +617,7 @@ class Lifter:
         if reg == 0:
             return (0, False)
         if reg == 28:
-            return (self.img.elf.gp, True) if self.is_gp(self.at) else None
+            return (self.gp, True) if self.is_gp(self.at) else None
         return self.const.get(reg) or self.fixed.get(reg)
 
     def symbol_in(self, reg):
@@ -567,8 +646,8 @@ class Lifter:
             if dst not in kept:
                 return st
             name = None
-            if i.op == ldp() and i.rs == 28 and self.is_gp(i.addr) and img.got_lo <= e.gp + i.imm < img.got_hi:
-                kind, v = e.got_entry((e.gp + i.imm - img.got_lo) // PW)
+            if i.op == ldp() and i.rs == 28 and self.is_gp(i.addr) and img.in_got(self.gp + i.imm):
+                kind, v = e.got_entry((self.gp + i.imm - img.got_lo) // PW)
                 if kind == 'global' and not v['shndx']:
                     name = v['name']
             elif move(i):
@@ -604,7 +683,7 @@ class Lifter:
                 if not (i.op == 4 and i.rs == i.rt):
                     flow(a + 8, st if is_likely(i) else out)
             elif i.op == 0 and i.fn == 8:
-                if i.rs != 31:
+                if not i.ret:
                     for t in img.inner.get(self.addr, ()):
                         flow(t, out)
             else:
@@ -616,10 +695,11 @@ class Lifter:
         d, e = self.by.get(j.addr + 4), self.img.elf
         if d is None or d.op not in (0x23, 0x37) or d.rt != 25 or d.rs != 28 or not self.is_gp(d.addr):
             return None
-        slot = (e.gp + d.imm - e.pltgot) // PW
-        if not e.local_gotno <= slot < e.local_gotno + e.symtabno - e.gotsym:
-            return None                       # not the GOT, or one of its local entries
-        g = e.got_entry(slot)[1]
+        if not self.img.in_got(self.gp + d.imm):
+            return None
+        kind, g = e.got_entry((self.gp + d.imm - e.pltgot) // PW)
+        if kind == 'local':
+            return None
         return g['name'] if not g['shndx'] else None
 
     def W(self, reg, expr, k=None):
@@ -627,7 +707,7 @@ class Lifter:
         self.setk(reg, k)
         if reg == 28 and self.gpafter is not None:
             if self.gpafter[self.at][1] == 'g':                 # back to being the pointer
-                return 'r28 = %s; t28 = (0);' % self.img.addr_c(self.img.elf.gp)
+                return 'r28 = %s; t28 = (0);' % self.img.addr_c(self.gp)
             return 'r28 = %s; t28 = 0;' % expr
         if reg in (0, 28):
             return None
@@ -686,7 +766,18 @@ class Lifter:
 
     PRINTF = {'printf': 1, 'fprintf': 2, 'sprintf': 2, 'snprintf': 3}      # arguments up to the format
 
+    SAVED = [16, 17, 18, 19, 20, 21, 22, 23, 28, 30]                       # setjmp keeps these, and longjmp brings them back
+
     def call1(self, target, name=None, wide=False):
+        if name in ('setjmp', '_setjmp', 'sigsetjmp') and not self.injmp:
+            # it returns twice.  The second time the saved registers have the values of the first: they wait in memory that the compiler
+            # leaves alone, and its attribute (where the functions are declared) keeps it from using the rest of the frame twice
+            self.injmp = self.jumps = True
+            s = self.call1(target, name, wide)
+            self.injmp = False
+            keep = [('r%d' % r) for r in self.SAVED if r != 28 or self.gpafter is not None] + (['f[%d]' % k for k in range(20, 32)] if self.fp else [])
+            return '{ %s %s if ((int32_t)r2) { %s } }' % (' '.join('sj_[%d] = %s;' % (k, r) for k, r in enumerate(keep)), s,
+                                                         ' '.join('%s = sj_[%d];' % (r, k) for k, r in enumerate(keep)))
         proto = self.img.protos.get(name) if name else None
         self.wide = wide or PW == 8
         if PW == 4 and proto and name in self.PRINTF and name in self.img.wrapped:
@@ -714,6 +805,16 @@ class Lifter:
             return '{ %s long double r_ = a_ %s b_; %s }' % (QUAD_ARGS, proto['op'], QUAD_RET)
         if proto and proto['ret'] == 'qcmp':
             return '{ %s r2 = a_ %s b_; }' % (QUAD_ARGS, proto['op'])
+        if proto and proto['ret'] == 'qint':
+            return 'f[0] = DF((double)(int32_t)r4); f[2] = DF(0.0);'
+        if proto and proto['ret'] == 'qextf':
+            return 'f[0] = DF((double)FS(f[12])); f[2] = DF(0.0);'
+        if proto and proto['ret'] == 'qextd':
+            return 'f[0] = DF(FD(f[12])); f[2] = DF(0.0);'
+        if proto and proto['ret'] == 'qtoi':
+            return 'r2 = (uint64_t)(int64_t)(int32_t)((long double)FD(f[12]) + FD(f[13]));'
+        if proto and proto['ret'] == 'qdbl':
+            return 'f[0] = DF(FD(f[12]) + FD(f[13]));'
         if proto and proto['ret'] == 'qstr':
             return '{ long double r_ = strtold((const char *)(uintptr_t)r4, 0); %s }' % QUAD_RET
         if proto and proto['ret'] == 'cis':
@@ -853,7 +954,7 @@ class Lifter:
             ctype, width = self.LD[op]
             # GOT load: the slot address is a link-time constant
             k = self.K(i.rs)
-            if op == ldp() and k and k[1] and self.img.got_lo <= k[0] + i.imm < self.img.got_hi:
+            if op == ldp() and k and k[1] and self.img.in_got(k[0] + i.imm):
                 return self.got(i, (k[0] + i.imm - self.img.got_lo) // PW)
             a = self.ea(i, width)
             if a is None:
@@ -1146,7 +1247,7 @@ class Lifter:
                 slot = self.by.get(at)
                 if j.op == 0 and j.fn == 8:                     # a return, or a switch: on to its cases
                     end = at + 4
-                    if j.rs != 31 and not (slot and kills(slot)):
+                    if not j.ret and not (slot and kills(slot)):
                         todo += sorted(img.inner.get(self.addr, ()))
                 elif j.op == 3 or j.op == 0 and j.fn == 9 or is_bal(j):     # a call leaves only the saved registers
                     if i.rt < 16 or i.rt in (24, 25):
@@ -1196,6 +1297,8 @@ class Lifter:
                 return 'f[%d] = LD4(%s, &tx);' % (ft, a)
             if op == 0x35:
                 return 'f[%d] = LD8(%s, &tx);' % (ft, a)
+            if op == 0x39 and i.rs == 29 and i.imm % 8 == 0 and i.imm // 8 in self.floatargs:
+                return '*(uint64_t *)(frame + %d) = (uint64_t)(uint32_t)f[%d] << 32; SH(frame + %d) = ST_Q;' % (i.imm, ft, i.imm)
             if op == 0x39:
                 return 'ST4(%s, (uint32_t)f[%d], 0);' % (a, ft)
             return 'ST8(%s, f[%d], 0);' % (a, ft)
@@ -1270,8 +1373,13 @@ class Lifter:
             return '(int64_t)%s %s 0' % (a, '<' if i.rt in (0, 2) else '>=')
         return 'fcc[%d] == %d' % ((i.w >> 18) & 7, i.rt & 1)
 
+    injmp = jumps = False
+
     def lift(self):
         img, insns = self.img, self.insns
+        # a system call of the program's own, the way IRIX's libc writes them: li v0,number; syscall; bnez a3 to _cerror; jr ra
+        if PW == 4 and len(insns) > 5 and insns[0].w >> 16 == 0x2402 and insns[1].w == 0x0c and insns[2].w >> 16 == 0x14e0 and insns[4].w == 0x03e00008:
+            return PROTO % self.name + '\n{\n    return (uint64_t)(int64_t)lift_syscall(%d, %s);\n}' % (insns[0].w & 0xffff, ', '.join('(int32_t)a%d' % k for k in range(6)))
         self.frame = 0
         self.reg_frame = None
         for k, i in enumerate(insns):
@@ -1307,21 +1415,26 @@ class Lifter:
         # Outgoing stack arguments are the slots at the bottom of the frame that the function only stores to: it
         # never loads them back and never takes their address.  A narrow store there (an int written to the last
         # four bytes of its slot, the big-endian lane) is widened to the whole slot, which is what the callee reads.
-        stored, used = set(), set()
+        # The same for the ninth floating-point argument and those after it (swc1: the first four bytes of the slot; sdc1).
+        stored, used, floats = set(), set(), set()
         lim = min(8 * VA_SLOTS, F)
         for i in insns:
             if i.rs != 29 or not 0 <= i.imm < lim:
                 continue
             if i.op in self.ST and (i.rt != 28 or self.gpafter is not None):
                 stored.add(i.imm // 8)
-            elif i.op in self.LD or i.op in (0x31, 0x35, 0x39, 0x3d, 0x1a, 0x1b, 0x2c, 0x2d):
+            elif i.op == 0x39 and i.imm % 8 == 0 or i.op == 0x3d:
+                floats.add(i.imm // 8)
+            elif i.op in self.LD or i.op in (0x31, 0x35, 0x39, 0x1a, 0x1b, 0x2c, 0x2d):
                 used.add(i.imm // 8)
             elif i.op in (0x19, 0x09) and i.rt != 29:
                 used.update(range(i.imm // 8, lim // 8))
+        floats = {k for k in floats - used if k < 8}
+        self.floatargs = set() if self.dyn else floats
         self.outargs = set() if self.dyn else stored - used
         # The first eight slots are passed on whatever else happens to them; further up are locals and saved registers
         # too, so there only the slots that look like arguments count (long XtVaCreateWidget lists).
-        self.out_slots = max([k + 1 for k in stored if k < 8] + [k + 1 for k in self.outargs], default=0)
+        self.out_slots = max([k + 1 for k in stored | floats if k < 8] + [k + 1 for k in self.outargs], default=0)
         # A callee-saved register that the function sets once, from the GOT, holds that address for the whole
         # function (a function pointer or a table base kept across a loop); reloading it from the frame on the way
         # out does not count.
@@ -1343,9 +1456,9 @@ class Lifter:
         e = img.elf
         for reg, dl in defs.items():
             i = dl[0]
-            if len(dl) != 1 or i.op != ldp() or i.rs != 28 or not self.is_gp(i.addr) or not (img.got_lo <= e.gp + i.imm < img.got_hi):
+            if len(dl) != 1 or i.op != ldp() or i.rs != 28 or not self.is_gp(i.addr) or not (img.in_got(self.gp + i.imm)):
                 continue
-            kind, v = e.got_entry((e.gp + i.imm - img.got_lo) // PW)
+            kind, v = e.got_entry((self.gp + i.imm - img.got_lo) // PW)
             if kind == 'local':
                 self.fixed[reg] = (v, True)
             elif not v['shndx'] and v['name']:
@@ -1458,14 +1571,15 @@ class Lifter:
             elif i.op == 0 and i.fn == 8:        # jr
                 ds = self.stmt(d) or ''
                 dead = True
-                if i.rs == 31:
+                if i.ret:
                     body.append('    %s %s' % (ds, self.ret()))
                 else:
                     self.at = i.addr
                     name = self.symbol_in(i.rs)
                     cases = ''.join(' case 0x%xull: goto L_%x;' % (t, t) for t in sorted(img.inner.get(self.addr, ())))
-                    body.append('    { uint64_t t_ = %s; %s switch (XO(t_)) {%s default: %s } }' % (
-                        self.R(i.rs), ds, cases, self.tail('t_' if name else 'XL(t_)', name)))
+                    # a return address is always 0 here (nothing ever puts one into r31): a jump to 0 is a return that plain_returns did not see
+                    body.append('    { uint64_t t_ = %s; %s if (!(uint32_t)t_) { %s } switch (XO(t_)) {%s default: %s } }' % (
+                        self.R(i.rs), ds, self.ret(), cases, self.tail('t_' if name else 'XL(t_)', name)))
             elif i.op == 3:                      # jal: programs call their own functions this way
                 t = jtarget(i)
                 if t not in img.fstart:
@@ -1486,7 +1600,9 @@ class Lifter:
                 body.append('    goto N_%x; L_%x:; %s N_%x:;' % (d.addr, d.addr, s or '', d.addr))
         body.append('    ' + self.ret())
         out = [PROTO % self.name, '{']
-        out.append('    uint64_t ' + ', '.join('r%d = 0' % n for n in range(1, 32) if n not in (28, 29)) + (', r28 = %s' % self.img.addr_c(img.elf.gp) if self.gpafter is not None else '') + ', lo = 0, hi = 0;')
+        out.append('    uint64_t ' + ', '.join('r%d = 0' % n for n in range(1, 32) if n not in (28, 29)) + (', r28 = %s' % self.img.addr_c(self.gp) if self.gpafter is not None else '') + ', lo = 0, hi = 0;')
+        if self.jumps:
+            out.append('    volatile uint64_t sj_[%d];' % (len(self.SAVED) + 12))
         out.append('    (void)lo; (void)hi; ' + ' '.join('r%d = a%d;' % (4 + k, k) for k in range(NARGS)))
         if self.addr in self.img.hooks:
             out.append('    %s(a0);' % self.img.hooks[self.addr])
@@ -1719,7 +1835,8 @@ def emit_data(img, blob, w):
             sym = e.dynsyms[k] if k < len(e.dynsyms) else None
             if sym is not None and k >= e.gotsym and not sym['shndx'] and sym['name']:
                 # the word holds the address the symbol had when the object was quickstarted
-                add = (v - e.ptr(e.pltgot + PW * (e.local_gotno + k - e.gotsym))) & ((1 << 8 * PW) - 1)
+                slot = e.slot_of.get(k) if getattr(e, 'aux_gots', None) else e.pltgot + PW * (e.local_gotno + k - e.gotsym)
+                add = (v - (e.ptr(slot) if slot else 0)) & ((1 << 8 * PW) - 1)
                 if add & (1 << (8 * PW - 1)):
                     add -= 1 << 8 * PW
                 w.write(PTR + '%s + %d\n' % (sym['name'], add))
@@ -1814,6 +1931,7 @@ def main():
     with open(out / 'code.c', 'w') as w:
         w.write('#include <stdint.h>\n#include <stdarg.h>\n#include <math.h>\n')
         w.write('extern void abort(void);\n')
+        w.write('extern int32_t lift_syscall(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);\n')
         w.write('extern void sincos(double, double *, double *), sincosf(float, float *, float *);\n')
         w.write('extern long double strtold(const char *, char **);\n')
         w.write('static inline float FS(uint64_t v) { union { uint32_t u; float f; } x; x.u = (uint32_t)v; return x.f; }\n')
@@ -1837,7 +1955,8 @@ def main():
         # worked only where EBX happened to hold it.
         called = {s['name'] for s in e.dynsyms if s['type'] == 2}
         for n_, c in sorted(img.syms.items(), key=lambda kv: int(kv[1][1:])):
-            w.write('extern %s __asm__("%s");\n' % ('void %s(void)' % c if n_ in called else 'char %s[]' % c, n_))
+            w.write('extern %s __asm__("%s")%s;\n' % ('void %s(void)' % c if n_ in called else 'char %s[]' % c, n_,
+                                                          ' __attribute__((returns_twice))' if n_ in called and n_ in ('setjmp', '_setjmp', 'sigsetjmp') else ''))
         for a, _ in img.funcs:
             w.write(PROTO % img.fstart[a] + ';\n')
             if PW == 4:

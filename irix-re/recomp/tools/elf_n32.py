@@ -48,6 +48,28 @@ class Elf:
         self.symtabno = self.dyn.get(0x70000011, 0)
         self.pltgot = self.dyn.get(3, 0)
         self.dynsyms = self.read_dynsym()
+        # A library too big for one GOT has more (DT_MIPS_AUX_DYNAMIC: a small dynamic section for each).  There a slot's symbol
+        # does not follow from its place, a relocation names it (R_MIPS_RELGOT).  aux_gots: (start, end, local entries, gp)
+        self.aux_gots, self.slot_sym, self.slot_of = [], {}, {}
+        aux = [struct.unpack_from('>iI', d, ds['off'] + k)[1] for k in range(0, ds['size'], 8)
+               if struct.unpack_from('>i', d, ds['off'] + k)[0] == 0x70000031] if ds else []
+        if aux:
+            tabs = [(self.pltgot, self.local_gotno, self.gp)]
+            for a in aux:
+                t = {}
+                while self.word(a):
+                    t.setdefault(self.word(a), self.word(a + 4))
+                    a += 8
+                tabs.append((t[3], t[0x7000000a], t[0x70000030]))
+            for lo, local, gp in tabs:
+                self.aux_gots.append((lo, lo + self.section_at(lo)['size'], local, gp))
+            for off, sym, kind in self.rel_dyn():
+                if kind == 36:
+                    self.slot_sym[off] = sym
+            for lo, hi, local, _ in self.aux_gots:
+                for q in range(lo + 4 * local, hi, 4):
+                    if q in self.slot_sym:
+                        self.slot_of.setdefault(self.slot_sym[q], q)
 
     @staticmethod
     def cstr(b, off):
@@ -91,6 +113,12 @@ class Elf:
     # -- GOT -----------------------------------------------------------------------------
     def got_entry(self, idx):
         """('local', value) or ('global', dynsym record) for GOT index idx."""
+        if self.aux_gots:
+            q = self.pltgot + 4 * idx
+            local = next(lo + 4 * n for lo, hi, n, _ in self.aux_gots if lo <= q < hi)
+            if q < local or q not in self.slot_sym:
+                return ('local', self.word(q))
+            return ('global', self.dynsyms[self.slot_sym[q]])
         if idx < self.local_gotno:
             return ('local', self.word(self.pltgot + 4 * idx))
         k = self.gotsym + idx - self.local_gotno
