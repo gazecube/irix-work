@@ -1,2 +1,3 @@
-# SGI's xdm gives the console to whoever logs in (GiveConsole); Xsession.dt writes to it.  Members of "video" may, here.
-KERNEL=="console", GROUP="video", MODE="0620"
+# As on IRIX: the console belongs to root and anybody may write to it; at a login it goes to that user (SGI's GiveConsole), who may then have
+# it in a window (xwsh -console), and at the logout back (TakeConsole).
+KERNEL=="console", MODE="0622"
