@@ -30,6 +30,7 @@ except ImportError:
 
 WM_CLASS = os.environ.get("IRIX_CLAUDE_WM_CLASS", "com.anthropic.Claude").lower()
 BIN = os.environ.get("IRIX_CLAUDE_BIN", "claude-desktop")
+SGI_KEYCODES = "/usr/local/lib/eve/sgi-keycodes.so"
 MWM_HINTS_DECORATIONS = 2
 MWM_DECOR_ALL = 1
 
@@ -93,8 +94,14 @@ def main():
     if hide_csd:
         port = os.environ.get("IRIX_CLAUDE_CDP_PORT", "9222")
         args = ["--remote-debugging-port=" + port] + args
+    # on SGI's X server the keys have SGI's numbers; this helper tells Chromium
+    # so (else left Control is taken for the 1 key).  See sgi-keycodes.c.
+    env = dict(os.environ)
+    if os.path.exists(SGI_KEYCODES):
+        env["LD_PRELOAD"] = SGI_KEYCODES
     subprocess.Popen([exe] + args, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     env=env,
                      start_new_session=True)
     if hide_csd:
         injector = os.path.join(os.path.dirname(os.path.abspath(__file__)),

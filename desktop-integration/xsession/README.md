@@ -60,6 +60,13 @@ mirrors `_NET_WM_NAME` into `WM_NAME` (4Dwm ignores the former). Add to
 
     "Claude" f.exec.sh "/path/to/desktop-integration/xsession/irix-claude"
 
+On SGI's own X server the keys have SGI's numbers (left Control is 10, which
+is the 1 key on a PC server), and Chromium programs mistake them for other keys.
+`irix-claude` preloads `/usr/local/lib/eve/sgi-keycodes.so` if it is there; the
+helper corrects Chromium's key table in memory and does nothing on other servers:
+
+    gcc -O2 -shared -fPIC -o sgi-keycodes.so sgi-keycodes.c -ldl
+
 ### Hiding Claude's own window buttons
 
 With `IRIX_CLAUDE_HIDE_CSD=1`, `irix-claude` starts Claude Desktop with
