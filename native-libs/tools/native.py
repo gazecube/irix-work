@@ -49,7 +49,8 @@ LIBDIRS = ['usr/gfx/arch/IGLOO32', 'usr/lib32', 'lib32', 'usr/lib32/mips3', 'usr
            'usr/sysadm/catalogdso', 'usr/sysadm/paneldso', 'usr/sysadm/taskdso', 'usr/sysadm/authdso', 'usr/lib32/savers/modules']
 # the host's own, or ours from source
 NATIVE = {'libX11.so.1': ['-lX11'], 'libXext.so': ['-lXext'], 'libm.so': ['-lm'], 'libc.so.1': [], 'libgen.so': [], 'libdl.so': ['-ldl'],
-          'libpthread.so': ['-lpthread']}
+          'libpthread.so': ['-lpthread'],
+          'libmalloc.so': []}      # SGI's faster malloc: beside ours there would be two, each with blocks that the other does not know
 OURS = {'libaudio.so.1', 'libGL.so'}
 CF = '-m32 -msse2 -mfpmath=sse -malign-double -std=gnu11 -O1 -fPIC -fno-strict-aliasing -fwrapv -w'.split()
 HEADERS = ('stdio.h stdlib.h string.h strings.h unistd.h fcntl.h errno.h signal.h setjmp.h time.h ctype.h locale.h '

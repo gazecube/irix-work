@@ -1833,14 +1833,17 @@ def main():
                     'for (k = 0; k < n; k++) if ((uint32_t)lift_wa[k] == (uint32_t)b[k]) b[k] = lift_wa[k]; }\n')
         w.write('extern char __img_%s[] __attribute__((visibility("hidden")));\n#define IMG __img_%s\n' % (name, name))
         w.write('#include "lift64_mem.h"\n')
+        # Functions are declared as functions.  Called as data, i386 code would go through the PLT without EBX set to the GOT: that
+        # worked only where EBX happened to hold it.
+        called = {s['name'] for s in e.dynsyms if s['type'] == 2}
         for n_, c in sorted(img.syms.items(), key=lambda kv: int(kv[1][1:])):
-            w.write('extern char %s[] __asm__("%s");\n' % (c, n_))
+            w.write('extern %s __asm__("%s");\n' % ('void %s(void)' % c if n_ in called else 'char %s[]' % c, n_))
         for a, _ in img.funcs:
             w.write(PROTO % img.fstart[a] + ';\n')
             if PW == 4:
                 w.write('uint64_t n_%08x();\n' % a)
         for n_ in sorted(img.wide_used):
-            w.write('extern char lw_%s[];\n' % n_)
+            w.write('extern void lw_%s(void);\n' % n_)
         # an original code address that reaches a call (a pointer the lifter could not turn into a label)
         w.write('static const struct { uint64_t a; void *f; } xl_tab[] = {\n')
         for a, _ in img.funcs:
