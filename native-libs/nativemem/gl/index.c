@@ -376,11 +376,66 @@ void glViewport(GLint x, GLint y, GLsizei w, GLsizei h)         /* a program cal
     REAL(glViewport)(x, y, w, h);
 }
 
+/*
+ * swaptmesh: IRIS GL can turn a strip around in the middle, so that the next triangle keeps the older of the last two points.  OpenGL
+ * cannot; sending the older point once more does the same (one triangle without area, and the front stays the front).  So the last two
+ * points of a strip are kept here, as they were handed on, with what belongs to them.  The counters say which of it changed since.
+ */
+enum { COLOUR, NORMAL, TEXTURE, KINDS };
+struct corner { float at[4], a[KINDS][4]; unsigned n[KINDS]; };
+static struct corner now, last[2];                                      /* last[1]: the newest */
+static int strip, corners;
+static void set(int kind, float x, float y, float z, float w)
+{
+    float *a = now.a[kind];
+    a[0] = x; a[1] = y; a[2] = z; a[3] = w;
+    now.n[kind]++;
+}
+static void hand(int kind, const float *a)
+{
+    if (kind == COLOUR) REAL(glColor4fv)(a);
+    else if (kind == NORMAL) REAL(glNormal3fv)(a);
+    else REAL(glTexCoord4fv)(a);
+}
+static void corner(float x, float y, float z, float w)
+{
+    if (strip) {
+        last[0] = last[1]; last[1] = now;
+        last[1].at[0] = x; last[1].at[1] = y; last[1].at[2] = z; last[1].at[3] = w;
+        corners++;
+    }
+    REAL(glVertex4f)(x, y, z, w);
+}
+static void turn(void)
+{
+    struct corner c = last[0];
+    int k;
+    if (!strip || corners < 2) return;
+    for (k = 0; k < KINDS; k++) if (c.n[k] != now.n[k]) hand(k, c.a[k]);
+    REAL(glVertex4fv)(c.at);
+    for (k = 0; k < KINDS; k++) if (c.n[k] != now.n[k]) hand(k, now.a[k]);
+    last[0] = last[1]; last[1] = c;
+}
+void glColor3fv(const GLfloat *c) { set(COLOUR, c[0], c[1], c[2], 1); REAL(glColor3fv)(c); }
+void glColor4fv(const GLfloat *c) { set(COLOUR, c[0], c[1], c[2], c[3]); REAL(glColor4fv)(c); }
+void glTexCoord2f(GLfloat s, GLfloat t) { set(TEXTURE, s, t, 0, 1); REAL(glTexCoord2f)(s, t); }
+void glTexCoord3f(GLfloat s, GLfloat t, GLfloat r) { set(TEXTURE, s, t, r, 1); REAL(glTexCoord3f)(s, t, r); }
+void glTexCoord4f(GLfloat s, GLfloat t, GLfloat r, GLfloat q) { set(TEXTURE, s, t, r, q); REAL(glTexCoord4f)(s, t, r, q); }
+void glTexCoord2fv(const GLfloat *v) { glTexCoord2f(v[0], v[1]); }
+void glTexCoord3fv(const GLfloat *v) { glTexCoord3f(v[0], v[1], v[2]); }
+void glTexCoord4fv(const GLfloat *v) { glTexCoord4f(v[0], v[1], v[2], v[3]); }
+void glTexCoord2iv(const GLint *v) { glTexCoord2f(v[0], v[1]); }
+void glTexCoord3iv(const GLint *v) { glTexCoord3f(v[0], v[1], v[2]); }
+void glTexCoord4iv(const GLint *v) { glTexCoord4f(v[0], v[1], v[2], v[3]); }
+void glTexCoord2sv(const GLshort *v) { glTexCoord2f(v[0], v[1]); }
+void glTexCoord3sv(const GLshort *v) { glTexCoord3f(v[0], v[1], v[2]); }
+void glTexCoord4sv(const GLshort *v) { glTexCoord4f(v[0], v[1], v[2], v[3]); }
+
 /* ---- colour numbers ---- */
 static void indexed(float i)
 {
     current_index = i;
-    if (cur) REAL(glColor4f)(i / 255, 0, 0, 1);
+    if (cur) { set(COLOUR, i / 255, 0, 0, 1); REAL(glColor4f)(i / 255, 0, 0, 1); }
     else REAL(glIndexf)(i);
 }
 void glIndexf(GLfloat i) { indexed(i); }
@@ -418,8 +473,9 @@ static void by(const float *b)
 static void point(float x, float y, float z, float w)
 {
     const float *m = in.m[in.depth];
-    REAL(glVertex4f)(m[0] * x + m[4] * y + m[8] * z + m[12] * w, m[1] * x + m[5] * y + m[9] * z + m[13] * w,
-                     m[2] * x + m[6] * y + m[10] * z + m[14] * w, m[3] * x + m[7] * y + m[11] * z + m[15] * w);
+    if (!in.used) { corner(x, y, z, w); return; }
+    corner(m[0] * x + m[4] * y + m[8] * z + m[12] * w, m[1] * x + m[5] * y + m[9] * z + m[13] * w,
+           m[2] * x + m[6] * y + m[10] * z + m[14] * w, m[3] * x + m[7] * y + m[11] * z + m[15] * w);
 }
 void glPushMatrix(void)
 {
@@ -456,25 +512,28 @@ void glMatrixMode(GLenum m) { if (!in.on) matrix_mode = m; REAL(glMatrixMode)(m)
 void glNormal3fv(const GLfloat *n)
 {
     const float *m = in.m[in.depth];
-    if (!in.used) { REAL(glNormal3fv)(n); return; }                      /* with the cofactors: right for scaled ones too */
-    REAL(glNormal3f)((m[5] * m[10] - m[6] * m[9]) * n[0] + (m[6] * m[8] - m[4] * m[10]) * n[1] + (m[4] * m[9] - m[5] * m[8]) * n[2],
-                     (m[2] * m[9] - m[1] * m[10]) * n[0] + (m[0] * m[10] - m[2] * m[8]) * n[1] + (m[1] * m[8] - m[0] * m[9]) * n[2],
-                     (m[1] * m[6] - m[2] * m[5]) * n[0] + (m[2] * m[4] - m[0] * m[6]) * n[1] + (m[0] * m[5] - m[1] * m[4]) * n[2]);
+    float r[3];
+    if (!in.used) { set(NORMAL, n[0], n[1], n[2], 0); REAL(glNormal3fv)(n); return; }
+    r[0] = (m[5] * m[10] - m[6] * m[9]) * n[0] + (m[6] * m[8] - m[4] * m[10]) * n[1] + (m[4] * m[9] - m[5] * m[8]) * n[2];       /* with the cofactors: right for scaled ones too */
+    r[1] = (m[2] * m[9] - m[1] * m[10]) * n[0] + (m[0] * m[10] - m[2] * m[8]) * n[1] + (m[1] * m[8] - m[0] * m[9]) * n[2];
+    r[2] = (m[1] * m[6] - m[2] * m[5]) * n[0] + (m[2] * m[4] - m[0] * m[6]) * n[1] + (m[0] * m[5] - m[1] * m[4]) * n[2];
+    set(NORMAL, r[0], r[1], r[2], 0);
+    REAL(glNormal3fv)(r);
 }
-#define POINT2(s, T) void glVertex2##s(T x, T y) { if (in.used) point(x, y, 0, 1); else REAL(glVertex2##s)(x, y); } \
-    void glVertex2##s##v(const T *v) { if (in.used) point(v[0], v[1], 0, 1); else REAL(glVertex2##s##v)(v); }
-#define POINT3(s, T) void glVertex3##s(T x, T y, T z) { if (in.used) point(x, y, z, 1); else REAL(glVertex3##s)(x, y, z); } \
-    void glVertex3##s##v(const T *v) { if (in.used) point(v[0], v[1], v[2], 1); else REAL(glVertex3##s##v)(v); }
-#define POINT4(s, T) void glVertex4##s(T x, T y, T z, T w) { if (in.used) point(x, y, z, w); else REAL(glVertex4##s)(x, y, z, w); } \
-    void glVertex4##s##v(const T *v) { if (in.used) point(v[0], v[1], v[2], v[3]); else REAL(glVertex4##s##v)(v); }
+#define POINT2(s, T) void glVertex2##s(T x, T y) { if (in.used || strip) point(x, y, 0, 1); else REAL(glVertex2##s)(x, y); } \
+    void glVertex2##s##v(const T *v) { if (in.used || strip) point(v[0], v[1], 0, 1); else REAL(glVertex2##s##v)(v); }
+#define POINT3(s, T) void glVertex3##s(T x, T y, T z) { if (in.used || strip) point(x, y, z, 1); else REAL(glVertex3##s)(x, y, z); } \
+    void glVertex3##s##v(const T *v) { if (in.used || strip) point(v[0], v[1], v[2], 1); else REAL(glVertex3##s##v)(v); }
+#define POINT4(s, T) void glVertex4##s(T x, T y, T z, T w) { if (in.used || strip) point(x, y, z, w); else REAL(glVertex4##s)(x, y, z, w); } \
+    void glVertex4##s##v(const T *v) { if (in.used || strip) point(v[0], v[1], v[2], v[3]); else REAL(glVertex4##s##v)(v); }
 POINT2(f, GLfloat) POINT2(i, GLint) POINT2(s, GLshort) POINT2(d, GLdouble)
 POINT3(f, GLfloat) POINT3(i, GLint) POINT3(s, GLshort) POINT3(d, GLdouble)
 POINT4(f, GLfloat) POINT4(i, GLint) POINT4(s, GLshort) POINT4(d, GLdouble)
-void glBegin(GLenum m) { if (cur) cur->w->dirty = 1; in.on = 1; in.used = 0; REAL(glBegin)(m); }
+void glBegin(GLenum m) { if (cur) cur->w->dirty = 1; in.on = 1; in.used = 0; strip = m == GL_TRIANGLE_STRIP; corners = 0; REAL(glBegin)(m); }
 void glEnd(void)
 {
     REAL(glEnd)();
-    in.on = 0;
+    in.on = strip = 0;
     if (!in.used) return;
     in.used = 0;                                                        /* what is left of the movement holds for what follows */
     while (in.under) { REAL(glPopMatrix)(); in.under--; }
@@ -544,10 +603,11 @@ void glGetFloatv(GLenum n, GLfloat *o) { float v; if (asked(n, &v)) *o = v; else
 void glGetBooleanv(GLenum n, GLboolean *o) { float v; if (asked(n, &v)) *o = v != 0; else REAL(glGetBooleanv)(n, o); }
 
 /* GL_SGIX_igloo_interface: what SGI's OpenGL did only for IRIS GL (IGLOO).  Known: 0x819e full screen, 0x81a0 swaptmesh, 0x81a1 colour or
- * normal, 0x81a2 IRIS GL's rules for pixels, 0x81a3 lmcolor, 0x81a4 tmesh mode.  Without effect so far; Mesa only has the name. */
+ * normal, 0x81a2 IRIS GL's rules for pixels, 0x81a3 lmcolor, 0x81a4 tmesh mode.  Only swaptmesh does something here; Mesa only has the name. */
 void glIglooInterfaceSGIX(GLenum what, const GLvoid *value)
 {
     static int say = -1;
+    if (what == 0x81a0) turn();
     if (say < 0) say = getenv("IGLOO_DEBUG") != NULL;
     if (say) fprintf(stderr, "igloo interface: 0x%x = %d\n", what, value ? *(const int *)value : -1);
 }
