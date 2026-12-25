@@ -686,7 +686,7 @@ def test():
     bad = 0
     for c in sorted((MEM / 'tests').glob('n32_*.c')):
         exe = WORK / c.stem
-        must(['gcc', '-m32', '-msse2', '-mfpmath=sse', '-malign-double', '-O1', '-w', '-o', exe, c, '-L' + str(BASE), '-l:libc.so.1', '-lX11', '-lpthread', '-Wl,-rpath,' + str(BASE)])
+        must(['gcc', '-m32', '-msse2', '-mfpmath=sse', '-malign-double', '-O1', '-w', '-o', exe, c, '-L' + str(BASE), '-l:libc.so.1', '-lm', '-lX11', '-lpthread', '-Wl,-rpath,' + str(BASE)])
         r = subprocess.run([str(exe), str(exe) + ".out"], capture_output=True, text=True, timeout=60)     # a file to write, for those that want one
         fails = [l for l in (r.stdout + r.stderr).splitlines() if l.startswith('BAD')]
         print('%-4s %s' % ('ok' if not r.returncode and not fails else 'BAD', c.name), *fails[:5], sep='\n     ' if fails else ' ')

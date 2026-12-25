@@ -78,6 +78,8 @@ class Image(L.Image):
         import bisect
         for off in self.rel:
             v = e.ptr(off)
+            if not v & 0xffff and any(lo <= off < hi for lo, hi in self.gots):
+                continue                      # a page address, no jump target
             if self.in_text(v) and v not in self.fstart:
                 k = bisect.bisect_right(order, v) - 1
                 if k >= 0:
@@ -489,7 +491,7 @@ def main():
             bodies.append(PROTO % img.fstart[addr] + ' { abort(); } /* %s */' % ex)
     called = {s['name'] for s in e.dynsyms if s['type'] == 2}
     with open(out / 'code.c', 'w') as w:
-        w.write('#include <stdint.h>\n#include <stdarg.h>\n#include <math.h>\nextern void abort(void);\n')
+        w.write('#include <stdint.h>\n#include <stdarg.h>\n#include <math.h>\nextern double roundeven(double);\nextern void abort(void);\n')
         w.write('static inline float FS(uint64_t v) { union { uint32_t u; float f; } x; x.u = (uint32_t)v; return x.f; }\n'
                 'static inline double FD(uint64_t v) { union { uint64_t u; double d; } x; x.u = v; return x.d; }\n'
                 'static inline uint64_t SF(uint64_t o, float v) { union { uint32_t u; float f; } x; x.f = v; return x.u; }\n'
