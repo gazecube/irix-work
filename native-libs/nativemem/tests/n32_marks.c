@@ -23,6 +23,9 @@ int main(void) { int r, i, k; char s[40]; static const char *w[8] = { "zebra", "
     pre(); r = irix_sscanf("6.0 1-jan-0 x", "%*s %s", b + 3); ok("%*s %s", r == 1 && !strcmp(see(3), "1-jan-0"));
     pre(); r = irix_sscanf("FEATURE demo 6.0 77", "%s %s %s %d", b, b + 9, b + 18, b + 28); ok("four things", r == 4 && !strcmp(see(0), "FEATURE") && !strcmp(see(9), "demo") && !strcmp(see(18), "6.0") && g4(28) == 77);
     pre(); r = irix_sscanf("abc,def;12", "%[^,],%2c%*c;%d", b + 1, b + 8, b + 20); ok("%[ %2c", r == 3 && !strcmp(see(1), "abc") && LD1((uintptr_t)b + 8) == 'd' && LD1((uintptr_t)b + 9) == 'e' && g4(20) == 12);
+    pre(); r = irix_sscanf("image/x-rgb; imgview %s", "%79[^;]%n", b, b + 16); { lift_tag t; ok("%79[^;]%n", r == 1 && !strcmp(see(0), "image/x-rgb") && g4(16) == 11); }
+    pre(); r = irix_sscanf("abcdefgh 12345", "%5s%s %3d", b, b + 8, b + 16); ok("%5s%s %3d", r == 3 && !strcmp(see(0), "abcde") && !strcmp(see(8), "fgh") && g4(16) == 123);
+    pre(); r = irix_sscanf("abcdef,x", "%*3s%2[a-z]%s", b, b + 8); ok("%*3s%2[a-z]", r == 2 && !strcmp(see(0), "de") && !strcmp(see(8), "f,x"));
     pre(); r = irix_sscanf("7 -8 1.5 2.25 x", "%d %hd %f %lf%n", b, b + 6, b + 12, b + 16, b + 24); { lift_tag t; ok("%d %hd %f %lf %n", r == 4 && g4(0) == 7 && (int16_t)LD2((uintptr_t)b + 6, &t) == -8 && gf(12) == 1.5f && g8(16) == 2.25 && g4(24) == 13); }
     pre(); r = irix_sscanf("9000000000 3.125", "%lld %Lf", b, b + 16); { lift_tag t; ok("%lld %Lf", r == 2 && LD8((uintptr_t)b, &t) == 9000000000ull && g8(16) == 3.125 && g8(24) == 0); }
     pre(); r = irix_sscanf("12 zz", "%d %d", b, b + 4); ok("stops at the wrong place", r == 1 && g4(0) == 12 && g4(4) == (k ? 0 : 0x01020304)); r = irix_sscanf("", "%s", b); ok("nothing there", r == -1); r = irix_sscanf("50%x", "%d%%%s", b, b + 8); ok("%%", r == 2 && g4(0) == 50 && !strcmp(see(8), "x"));

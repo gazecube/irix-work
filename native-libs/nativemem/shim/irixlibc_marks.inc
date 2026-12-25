@@ -35,7 +35,10 @@ static int scan_marks(scan_go *go, void *from, const char *fmt, va_list in)
         if (!*f) { while (b < f) *o++ = *b++; break; }
         text = !l && strchr("sc[", *f) != 0;
         *o++ = *b++;
-        if (text && !skip && *f != 'c') *o++ = 'm';                /* glibc makes the room; not for %5c, that is done here */
+        if (text && !skip && *f != 'c') {                          /* glibc makes the room; not for %5c, that is done here.  %79[ -> %79m[ */
+            while (b < mod) *o++ = *b++;
+            *o++ = 'm';
+        }
         if (*f == '[') { const char *s = f + 1; if (*s == '^') s++; if (*s == ']') s++; while (*s && *s != ']') s++; f = s; }
         if (*f) f++;
         while (b < f) *o++ = *b++;
