@@ -16,6 +16,36 @@ done
 # SGI's programs want the screen in the name: settings are kept per screen (0.0)
 case $DISPLAY in *:*.*) ;; *) DISPLAY=$DISPLAY.0; export DISPLAY;; esac
 PATH=$PATH:/usr/sbin:/sbin:/usr/bin/X11; export PATH
+# The desks (4Dwmdesks, 4Dwmdeskname, 4Dwmsession): after a crash or a power cut the file last written can be empty, and 4Dwm would start with
+# one desk and save that.  So the last list that had desks in it is kept beside it (.good) and taken when the real one has none.  A list
+# prepared as 4Dwmdesks.restore is used once.
+# The desks' backgrounds are in ~/.Sgiresources: the same for it.
+if [ ! -s "$HOME/.Sgiresources" ] && [ -s "$HOME/.Sgiresources.good" ]; then
+	cp "$HOME/.Sgiresources.good" "$HOME/.Sgiresources"; echo "backgrounds: the file was empty, the last good one"
+fi
+desks=$HOME/.desktop-`uname -n`/0.0
+has_desks() { grep '^room' "$1" > /dev/null 2>&1; }
+if [ -d "$desks" ]; then
+	if has_desks "$desks/4Dwmdesks.restore"; then
+		[ -f "$desks/4Dwmdesks" ] && cp "$desks/4Dwmdesks" "$desks/4Dwmdesks.replaced"
+		mv "$desks/4Dwmdesks.restore" "$desks/4Dwmdesks"
+		[ -f "$desks/4Dwmdeskname.restore" ] && mv "$desks/4Dwmdeskname.restore" "$desks/4Dwmdeskname"
+		echo "desks: the prepared list"
+	elif has_desks "$desks/4Dwmdesks"; then :
+	elif has_desks "$desks/4Dwmdesks.good"; then
+		for f in 4Dwmdesks 4Dwmdeskname 4Dwmsession; do [ -s "$desks/$f.good" ] && cp "$desks/$f.good" "$desks/$f"; done
+		echo "desks: the list was empty, the last good one"
+	fi
+fi
+keep_desks() {
+	if [ -s "$HOME/.Sgiresources" ] && ! cmp "$HOME/.Sgiresources" "$HOME/.Sgiresources.good" > /dev/null 2>&1; then
+		cp "$HOME/.Sgiresources" "$HOME/.Sgiresources.new" && mv "$HOME/.Sgiresources.new" "$HOME/.Sgiresources.good"; sync
+	fi
+	has_desks "$desks/4Dwmdesks" || return 0
+	cmp "$desks/4Dwmdesks" "$desks/4Dwmdesks.good" > /dev/null 2>&1 && return 0
+	for f in 4Dwmsession 4Dwmdeskname 4Dwmdesks; do cp "$desks/$f" "$desks/$f.new" && mv "$desks/$f.new" "$desks/$f.good"; done
+	sync
+}
 [ -r "$HOME/.Xresources" ] || { [ -r "$HOME/.Sgiresources" ] && xrdb -merge "$HOME/.Sgiresources"; }
 echo '*freezeOnConfig: false' | xrdb -merge
 # smooth scaling in fm: SGI's makeIconVisuals looks for window kinds only on an 8 bit desktop, and keeps a note that is already there
@@ -38,7 +68,14 @@ fi
 if [ -x /usr/local/bin/xdnd-motif ]; then
 	for s in `/usr/bin/X11/xlistscrns`; do DISPLAY=$s /usr/local/bin/xdnd-motif & ew="$ew $!"; done
 fi
-while up; do sleep 1; done
+n=0
+while up; do
+	sleep 1
+	n=`expr $n + 1`
+	[ $n -ge 60 ] && { n=0; keep_desks; }
+done
+keep_desks
 echo "`date`: logged out"
+sync
 for p in $ew; do kill $p 2>/dev/null; done
 sleep 1
