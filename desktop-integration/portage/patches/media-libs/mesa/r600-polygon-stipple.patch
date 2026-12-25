@@ -1,0 +1,277 @@
+diff --git a/src/gallium/drivers/r600/evergreen_state.c b/src/gallium/drivers/r600/evergreen_state.c
+index 05279a3..835cf02 100644
+--- a/src/gallium/drivers/r600/evergreen_state.c
++++ b/src/gallium/drivers/r600/evergreen_state.c
+@@ -514,6 +514,9 @@ static void *evergreen_create_rs_state(struct pipe_context *ctx,
+ 	rs->sprite_coord_enable = state->sprite_coord_enable;
+ 	rs->rasterizer_discard = state->rasterizer_discard;
+ 	rs->two_side = state->light_twoside;
++	rs->poly_stipple_enable = state->poly_stipple_enable &&
++				  (state->fill_front == PIPE_POLYGON_MODE_FILL ||
++				   state->fill_back == PIPE_POLYGON_MODE_FILL);
+ 	rs->clip_plane_enable = state->clip_plane_enable;
+ 	rs->pa_sc_line_stipple = state->line_stipple_enable ?
+ 				S_028A0C_LINE_PATTERN(state->line_stipple_pattern) |
+@@ -1042,11 +1045,6 @@ static void evergreen_emit_clip_state(struct r600_context *rctx, struct r600_ato
+ 	radeon_emit_array(cs, (unsigned*)state, 6*4);
+ }
+ 
+-static void evergreen_set_polygon_stipple(struct pipe_context *ctx,
+-					 const struct pipe_poly_stipple *state)
+-{
+-}
+-
+ static void evergreen_get_scissor_rect(struct r600_context *rctx,
+ 				       unsigned tl_x, unsigned tl_y, unsigned br_x, unsigned br_y,
+ 				       uint32_t *tl, uint32_t *br)
+@@ -4932,7 +4930,7 @@ void evergreen_init_state_functions(struct r600_context *rctx)
+ 	rctx->b.b.create_sampler_state = evergreen_create_sampler_state;
+ 	rctx->b.b.create_sampler_view = evergreen_create_sampler_view;
+ 	rctx->b.b.set_framebuffer_state = evergreen_set_framebuffer_state;
+-	rctx->b.b.set_polygon_stipple = evergreen_set_polygon_stipple;
++	rctx->b.b.set_polygon_stipple = r600_set_polygon_stipple;
+ 	rctx->b.b.set_min_samples = evergreen_set_min_samples;
+ 	rctx->b.b.set_tess_state = evergreen_set_tess_state;
+ 	rctx->b.b.set_patch_vertices = evergreen_set_patch_vertices;
+diff --git a/src/gallium/drivers/r600/r600_pipe.h b/src/gallium/drivers/r600/r600_pipe.h
+index d8ee750..4441e32 100644
+--- a/src/gallium/drivers/r600/r600_pipe.h
++++ b/src/gallium/drivers/r600/r600_pipe.h
+@@ -63,7 +63,9 @@
+ #define R600_UCP_SIZE (4*4*8)
+ #define R600_CS_BLOCK_GRID_SIZE (8 * 4)
+ #define R600_TCS_DEFAULT_LEVELS_SIZE (6 * 4)
+-#define R600_BUFFER_INFO_OFFSET (R600_UCP_SIZE)
++#define R600_POLY_STIPPLE_SIZE (32 * 4)
++/* What precedes the sampler buffer constants: UCP or sample positions, then the polygon stipple pattern (fragment shader only) */
++#define R600_BUFFER_INFO_OFFSET (R600_UCP_SIZE + R600_POLY_STIPPLE_SIZE)
+ 
+ /*
+  * We only access this buffer through vtx clauses hence it's fine to exist
+@@ -284,6 +286,7 @@ struct r600_rasterizer_state {
+ 	bool				multisample_enable;
+ 	bool				clip_halfz;
+ 	bool				rasterizer_discard;
++	bool				poly_stipple_enable;
+ };
+ 
+ struct r600_poly_offset_state {
+@@ -389,7 +392,7 @@ struct r600_shader_driver_constants_info {
+ 	uint32_t			alloc_size;
+ 	bool				texture_const_dirty;
+ 	bool				vs_ucp_dirty;
+-	bool				ps_sample_pos_dirty;
++	bool				ps_sample_pos_dirty; /* or the polygon stipple */
+ 	bool                            cs_block_grid_size_dirty;
+ 	bool				tcs_default_levels_dirty;
+ };
+@@ -602,7 +605,12 @@ struct r600_context {
+ 	unsigned			last_start_instance;
+ 
+ 	struct r600_isa		*isa;
+-	float sample_positions[4 * 16];
++	/* constants of the fragment shader, uploaded as one block */
++	struct {
++		float sample_positions[4 * 8];
++		uint32_t poly_stipple[32];
++	} ps_consts;
++	bool rast_prim_is_poly; /* of the current draw, after TES, GS */
+ 	float tess_state[8];
+ 	uint32_t cs_block_grid_sizes[8]; /* 3 for grid + 1 pad, 3 for block  + 1 pad*/
+ 	struct r600_pipe_shader_selector *last_ls;
+@@ -856,6 +864,8 @@ void r600_sampler_states_dirty(struct r600_context *rctx,
+ 			       struct r600_sampler_states *state);
+ void r600_constant_buffers_dirty(struct r600_context *rctx, struct r600_constbuf_state *state);
+ void r600_set_sample_locations_constant_buffer(struct r600_context *rctx);
++void r600_set_polygon_stipple(struct pipe_context *ctx,
++			      const struct pipe_poly_stipple *state);
+ void r600_setup_scratch_area_for_shader(struct r600_context *rctx,
+ 	struct r600_pipe_shader *shader, struct r600_scratch_buffer *scratch,
+ 	unsigned ring_base_reg, unsigned item_size_reg, unsigned ring_size_reg);
+diff --git a/src/gallium/drivers/r600/r600_shader_common.h b/src/gallium/drivers/r600/r600_shader_common.h
+index d42f5cc..b76c729 100644
+--- a/src/gallium/drivers/r600/r600_shader_common.h
++++ b/src/gallium/drivers/r600/r600_shader_common.h
+@@ -129,6 +129,7 @@ union r600_shader_key {
+ 		unsigned	alpha_to_one_and_coverage:1;
+ 		unsigned        apply_sample_id_mask:1;
+ 		unsigned        dual_source_blend:1;
++		unsigned        poly_stipple:1;
+ 	} ps;
+ 	struct {
+ 		unsigned        first_atomic_counter:4;
+diff --git a/src/gallium/drivers/r600/r600_state.c b/src/gallium/drivers/r600/r600_state.c
+index 9340bb4..ea66844 100644
+--- a/src/gallium/drivers/r600/r600_state.c
++++ b/src/gallium/drivers/r600/r600_state.c
+@@ -470,6 +470,9 @@ static void *r600_create_rs_state(struct pipe_context *ctx,
+ 	rs->sprite_coord_enable = state->sprite_coord_enable;
+ 	rs->rasterizer_discard = state->rasterizer_discard;
+ 	rs->two_side = state->light_twoside;
++	rs->poly_stipple_enable = state->poly_stipple_enable &&
++				  (state->fill_front == PIPE_POLYGON_MODE_FILL ||
++				   state->fill_back == PIPE_POLYGON_MODE_FILL);
+ 	rs->clip_plane_enable = state->clip_plane_enable;
+ 	rs->pa_sc_line_stipple = state->line_stipple_enable ?
+ 				S_028A0C_LINE_PATTERN(state->line_stipple_pattern) |
+@@ -798,11 +801,6 @@ static void r600_emit_clip_state(struct r600_context *rctx, struct r600_atom *at
+ 	radeon_emit_array(cs, (unsigned*)state, 6*4);
+ }
+ 
+-static void r600_set_polygon_stipple(struct pipe_context *ctx,
+-					 const struct pipe_poly_stipple *state)
+-{
+-}
+-
+ static void r600_init_color_surface(struct r600_context *rctx,
+ 				    struct r600_pre_eg_cb *surf,
+ 				    const struct pipe_surface *cbuf,
+diff --git a/src/gallium/drivers/r600/r600_state_common.c b/src/gallium/drivers/r600/r600_state_common.c
+index 2c4b7a8..37cdd53 100644
+--- a/src/gallium/drivers/r600/r600_state_common.c
++++ b/src/gallium/drivers/r600/r600_state_common.c
+@@ -826,6 +826,8 @@ static inline void r600_shader_selector_key(const struct pipe_context *ctx,
+ 		key->ps.alpha_to_one_and_coverage = key->ps.alpha_to_one && rctx->alpha_to_one_and_coverage;
+ 		key->ps.nr_cbufs = rctx->framebuffer.state.nr_cbufs;
+                 key->ps.apply_sample_id_mask = (rctx->ps_iter_samples > 1) || !rctx->rasterizer->multisample_enable;
++		key->ps.poly_stipple = rctx->rast_prim_is_poly && rctx->rasterizer &&
++				       rctx->rasterizer->poly_stipple_enable;
+ 		/* Dual-source blending only makes sense with nr_cbufs == 1. */
+ 		if (key->ps.nr_cbufs == 1 && rctx->dual_src_blend) {
+ 			key->ps.nr_cbufs = 2;
+@@ -1352,10 +1354,10 @@ void r600_update_driver_const_buffers(struct r600_context *rctx, bool compute_on
+ 		else if (info->ps_sample_pos_dirty) {
+ 			assert(sh == MESA_SHADER_FRAGMENT);
+ 			if (!size) {
+-				ptr = rctx->sample_positions;
+-				size = R600_UCP_SIZE;
++				ptr = &rctx->ps_consts;
++				size = sizeof(rctx->ps_consts);
+ 			} else {
+-				memcpy(ptr, rctx->sample_positions, R600_UCP_SIZE);
++				memcpy(ptr, &rctx->ps_consts, sizeof(rctx->ps_consts));
+ 			}
+ 			info->ps_sample_pos_dirty = false;
+ 		}
+@@ -1391,7 +1393,7 @@ void r600_update_driver_const_buffers(struct r600_context *rctx, bool compute_on
+ 			if (sh == last_vertex_stage)
+ 				memcpy(ptr, rctx->clip_state.state.ucp, R600_UCP_SIZE);
+ 			if (sh == MESA_SHADER_FRAGMENT)
+-				memcpy(ptr, rctx->sample_positions, R600_UCP_SIZE);
++				memcpy(ptr, &rctx->ps_consts, sizeof(rctx->ps_consts));
+ 			if (sh == MESA_SHADER_COMPUTE)
+ 				memcpy(ptr, rctx->cs_block_grid_sizes, R600_CS_BLOCK_GRID_SIZE);
+ 			if (sh == MESA_SHADER_TESS_CTRL)
+@@ -1412,13 +1414,14 @@ static void *r600_alloc_buf_consts(struct r600_context *rctx, int shader_type,
+ 				   unsigned array_size, uint32_t *base_offset)
+ {
+ 	struct r600_shader_driver_constants_info *info = &rctx->driver_consts[shader_type];
+-	if (array_size + R600_UCP_SIZE > info->alloc_size) {
+-		info->constants = realloc(info->constants, array_size + R600_UCP_SIZE);
+-		info->alloc_size = array_size + R600_UCP_SIZE;
++	STATIC_ASSERT(sizeof(rctx->ps_consts) == R600_BUFFER_INFO_OFFSET);
++	if (array_size + R600_BUFFER_INFO_OFFSET > info->alloc_size) {
++		info->constants = realloc(info->constants, array_size + R600_BUFFER_INFO_OFFSET);
++		info->alloc_size = array_size + R600_BUFFER_INFO_OFFSET;
+ 	}
+-	memset(info->constants + (R600_UCP_SIZE / 4), 0, array_size);
++	memset(info->constants + (R600_BUFFER_INFO_OFFSET / 4), 0, array_size);
+ 	info->texture_const_dirty = true;
+-	*base_offset = R600_UCP_SIZE;
++	*base_offset = R600_BUFFER_INFO_OFFSET;
+ 	return info->constants;
+ }
+ /*
+@@ -1539,19 +1542,29 @@ void r600_set_sample_locations_constant_buffer(struct r600_context *rctx)
+ 	struct pipe_context *ctx = &rctx->b.b;
+ 
+ 	assert(rctx->cb_state.nr_samples < R600_UCP_SIZE);
+-	assert(rctx->cb_state.nr_samples <= ARRAY_SIZE(rctx->sample_positions)/4);
++	assert(rctx->cb_state.nr_samples <= ARRAY_SIZE(rctx->ps_consts.sample_positions)/4);
+ 
+-	memset(rctx->sample_positions, 0, 4 * 4 * 16);
++	memset(rctx->ps_consts.sample_positions, 0, sizeof(rctx->ps_consts.sample_positions));
+ 	for (unsigned i = 0; i < rctx->cb_state.nr_samples; i++) {
+-		ctx->get_sample_position(ctx, rctx->cb_state.nr_samples, i, &rctx->sample_positions[4*i]);
++		ctx->get_sample_position(ctx, rctx->cb_state.nr_samples, i, &rctx->ps_consts.sample_positions[4*i]);
+ 		/* Also fill in center-zeroed positions used for interpolateAtSample */
+-		rctx->sample_positions[4*i + 2] = rctx->sample_positions[4*i + 0] - 0.5f;
+-		rctx->sample_positions[4*i + 3] = rctx->sample_positions[4*i + 1] - 0.5f;
++		rctx->ps_consts.sample_positions[4*i + 2] = rctx->ps_consts.sample_positions[4*i + 0] - 0.5f;
++		rctx->ps_consts.sample_positions[4*i + 3] = rctx->ps_consts.sample_positions[4*i + 1] - 0.5f;
+ 	}
+ 
+ 	rctx->driver_consts[MESA_SHADER_FRAGMENT].ps_sample_pos_dirty = true;
+ }
+ 
++void r600_set_polygon_stipple(struct pipe_context *ctx,
++			      const struct pipe_poly_stipple *state)
++{
++	struct r600_context *rctx = (struct r600_context *)ctx;
++
++	STATIC_ASSERT(sizeof(state->stipple) == sizeof(rctx->ps_consts.poly_stipple));
++	memcpy(rctx->ps_consts.poly_stipple, state->stipple, sizeof(state->stipple));
++	rctx->driver_consts[MESA_SHADER_FRAGMENT].ps_sample_pos_dirty = true;
++}
++
+ static void update_shader_atom(struct pipe_context *ctx,
+ 			       struct r600_shader_state *state,
+ 			       struct r600_pipe_shader *shader)
+@@ -2580,6 +2593,13 @@ static void r600_draw_vbo(struct pipe_context *ctx, const struct pipe_draw_info
+ 		if (gs_tri_strip_adj_fix != rctx->gs_tri_strip_adj_fix)
+ 			rctx->gs_tri_strip_adj_fix = gs_tri_strip_adj_fix;
+ 	}
++	/* The shader variant depends on it; current_rast_prim is only updated below. */
++	const enum mesa_prim new_rast_prim = rctx->gs_shader ? rctx->gs_shader->gs_output_prim
++		: rctx->tes_shader ? rctx->tes_shader->info.properties[TGSI_PROPERTY_TES_PRIM_MODE]
++		: info->mode;
++	rctx->rast_prim_is_poly = new_rast_prim != MESA_PRIM_POINTS &&
++				  !r600_prim_is_lines(new_rast_prim);
++
+ 	if (!r600_update_derived_state(rctx)) {
+ 		/* useless to render because current rendering command
+ 		 * can't be achieved
+diff --git a/src/gallium/drivers/r600/sfn/sfn_nir.cpp b/src/gallium/drivers/r600/sfn/sfn_nir.cpp
+index b831f54..153838b 100644
+--- a/src/gallium/drivers/r600/sfn/sfn_nir.cpp
++++ b/src/gallium/drivers/r600/sfn/sfn_nir.cpp
+@@ -742,12 +742,39 @@ DEBUG_GET_ONCE_NUM_OPTION(skip_opt_end, "R600_SFN_SKIP_OPT_END", -1);
+ DEBUG_GET_ONCE_NUM_OPTION(skip_ra_start, "R600_SFN_SKIP_RA_START", -1);
+ DEBUG_GET_ONCE_NUM_OPTION(skip_ra_end, "R600_SFN_SKIP_RA_END", -1);
+ 
++/* The hardware has no polygon stipple: drop the pixels where the 32x32 pattern has a 0.  The pattern lies in the
++ * driver's constant buffer behind the sample positions, one word per line, the leftmost pixel in the highest bit. */
++static bool
++r600_lower_poly_stipple(nir_shader *sh)
++{
++   nir_function_impl *impl = nir_shader_get_entrypoint(sh);
++   nir_builder builder = nir_builder_at(nir_before_impl(impl));
++   nir_builder *b = &builder;
++
++   nir_variable *pos = nir_get_variable_with_location(sh, nir_var_shader_in, VARYING_SLOT_POS, glsl_vec4_type());
++   nir_def *xy = nir_iand_imm(b, nir_f2u32(b, nir_trim_vector(b, nir_load_var(b, pos), 2)), 31);
++   nir_def *x = nir_channel(b, xy, 0);
++   nir_def *y = nir_channel(b, xy, 1);
++
++   nir_def *rows = nir_load_ubo_vec4(b, 4, 32, nir_imm_int(b, R600_BUFFER_INFO_CONST_BUFFER),
++                                     nir_iadd_imm(b, nir_ushr_imm(b, y, 2), R600_UCP_SIZE / 16));
++   nir_def *row = nir_vector_extract(b, rows, nir_iand_imm(b, y, 3));
++   nir_def *bit = nir_iand_imm(b, nir_ushr(b, row, nir_ixor(b, x, nir_imm_int(b, 31))), 1);
++
++   nir_discard_if(b, nir_ieq_imm(b, bit, 0));
++   sh->info.fs.uses_discard = true;
++
++   return nir_progress(true, impl, nir_metadata_control_flow);
++}
++
+ void
+ r600_lower_and_optimize_nir(nir_shader *sh,
+                             const union r600_shader_key *key,
+                             enum amd_gfx_level gfx_level,
+                             struct pipe_stream_output_info *so_info)
+ {
++   if (sh->info.stage == MESA_SHADER_FRAGMENT && key->ps.poly_stipple)
++      NIR_PASS(_, sh, r600_lower_poly_stipple);
+ 
+    r600::sort_uniforms(sh);
+    NIR_PASS(_, sh, r600_nir_fix_kcache_indirect_access);

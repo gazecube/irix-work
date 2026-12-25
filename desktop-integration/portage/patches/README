@@ -1,0 +1,7 @@
+Patches for Portage (copy media-libs/ to /etc/portage/patches/), made for Mesa 26.1.8.
+
+media-libs/mesa/irix-server-visuals.patch    EGL on SGI's X server (vendor "Silicon Graphics"), which has several kinds of windows.
+media-libs/mesa/r600-polygon-stipple.patch   Polygon stipple for Radeons of the r600 driver (HD 2000 to HD 6000).  The driver's
+                                             function for it was empty, so patterns were filled solid.  The pattern goes into the
+                                             constants of the pixel shader, and a variant of the shader drops the pixels in its
+                                             holes.  Compared with llvmpipe on a Juniper: 11 scenes, no pixel different.

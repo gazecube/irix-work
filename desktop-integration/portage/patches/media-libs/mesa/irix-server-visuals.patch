@@ -1,0 +1,30 @@
+--- a/src/egl/drivers/dri2/platform_x11.c
++++ b/src/egl/drivers/dri2/platform_x11.c
+@@ -594,6 +594,11 @@
+ 
+    d = xcb_screen_allowed_depths_iterator(dri2_dpy->screen);
+ 
++   const xcb_setup_t *setup = xcb_get_setup(dri2_dpy->conn);
++   const int vendor_len = xcb_setup_vendor_length(setup);
++   const bool red_first = vendor_len >= 16 &&
++      memcmp(xcb_setup_vendor(setup), "Silicon Graphics", 16) == 0;
++
+    surface_type = EGL_WINDOW_BIT | EGL_PIXMAP_BIT | EGL_PBUFFER_BIT;
+ 
+    if (supports_preserved)
+@@ -649,6 +654,15 @@
+ 
+             dri2_get_shifts_and_sizes(config, shifts, sizes);
+ 
++            /* The X server of IRIX has red in the lowest byte and turns
++             * finished pictures round by itself.
++             */
++            if (red_first && shifts[0] == rgb_shifts[2] &&
++                shifts[1] == rgb_shifts[1] && shifts[2] == rgb_shifts[0]) {
++               shifts[0] = rgb_shifts[0];
++               shifts[2] = rgb_shifts[2];
++            }
++
+             if (memcmp(shifts, rgb_shifts, sizeof(rgb_shifts)) != 0 ||
+                 memcmp(sizes, rgb_sizes, sizeof(rgb_sizes)) != 0) {
+                continue;
