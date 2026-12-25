@@ -102,7 +102,8 @@ SHIM_PROTOS = {n: {'ret': 'i4', 'args': ['p'], 'partial': True} for n in (
 SHIM_PROTOS['__dcis'] = {'ret': 'cis', 'args': ['d']}     # libm: cos in $f0 and sin in $f2 of the double in $f12
 SHIM_PROTOS['__rcis'] = {'ret': 'cisf', 'args': ['f']}    # the same for a float
 # long double of the MIPSpro compilers is a pair of doubles (high part, low part): arguments in $f12/$f13 and
-# $f14/$f15, result in $f0/$f2.  The libc helpers for it are computed in the host's long double.
+# $f14/$f15, result in $f0/$f2.  The libc helpers for it are computed with 113 bits: in the PC's long double (64 bits) nearly
+# equal numbers compared as equal, their difference was 0, and the high part could miss the nearest double.
 for _n, _o in (('add', '+'), ('sub', '-'), ('mul', '*'), ('div', '/')):
     SHIM_PROTOS['__q_' + _n] = {'ret': 'quad', 'op': _o, 'args': []}
 for _n, _o in (('eq', '=='), ('ge', '>='), ('gt', '>'), ('le', '<='), ('lt', '<')):
@@ -113,8 +114,8 @@ SHIM_PROTOS['__dble_q'] = {'ret': 'qdbl', 'args': []}
 SHIM_PROTOS['__q_ext'] = {'ret': 'qextf', 'args': []}
 SHIM_PROTOS['__q_extd'] = {'ret': 'qextd', 'args': []}
 SHIM_PROTOS['__ji_qint'] = {'ret': 'qtoi', 'args': []}
-QUAD_ARGS = "long double a_ = (long double)FD(f[12]) + FD(f[13]), b_ = (long double)FD(f[14]) + FD(f[15]);"
-QUAD_RET = "double h_ = (double)r_; f[0] = DF(h_); f[2] = DF((double)(r_ - h_));"
+QUAD_ARGS = "__float128 a_ = (__float128)FD(f[12]) + FD(f[13]), b_ = (__float128)FD(f[14]) + FD(f[15]);"
+QUAD_RET = "double h_ = (double)r_; f[0] = DF(h_); f[2] = DF(h_ - h_ == 0 ? (double)(r_ - h_) : 0.0);"      # no low part beside an infinity: it would be NaN
 ADDR = '(uint64_t)(uintptr_t)%s'              # set by main() for N32: '(uint64_t)(int64_t)(int32_t)(uintptr_t)%s'
 CTYPE = {'i4': 'int32_t', 'u4': 'uint32_t', 'i2': 'int16_t', 'u2': 'uint16_t', 'i1': 'int8_t', 'u1': 'uint8_t'}
 
@@ -295,6 +296,8 @@ class Image:
         import bisect
         for off in self.rel:
             v = e.ptr(off)
+            if not v & 0xffff and any(lo <= off < hi for lo, hi in self.gots):
+                continue                      # a page address (the upper half of others), though it may lie inside a function
             if self.in_text(v) and v not in self.fstart:
                 k = bisect.bisect_right(order, v) - 1
                 if k >= 0:
@@ -802,7 +805,7 @@ class Lifter:
 
     def call2(self, target, proto):
         if proto and proto['ret'] == 'quad':
-            return '{ %s long double r_ = a_ %s b_; %s }' % (QUAD_ARGS, proto['op'], QUAD_RET)
+            return '{ %s __float128 r_ = a_ %s b_; %s }' % (QUAD_ARGS, proto['op'], QUAD_RET)
         if proto and proto['ret'] == 'qcmp':
             return '{ %s r2 = a_ %s b_; }' % (QUAD_ARGS, proto['op'])
         if proto and proto['ret'] == 'qint':
@@ -1205,9 +1208,9 @@ class Lifter:
     def bitop(self, i, st):
         """andi / ori / xori of a value that came from memory keep its layout tag (a bit field being updated)."""
         if st and i.rt in self.tagged and i.rs in self.tagged and i.rt != i.rs:
-            st = st.replace(' t%d = 0;' % i.rt, ' t%d = t%d;' % (i.rt, i.rs))
+            st = st.replace(' t%d = 0;' % i.rt, ' t%d = lm_op(t%d);' % (i.rt, i.rs))
         elif st and i.rt in self.tagged and i.rt == i.rs:
-            st = st.replace(' t%d = 0;' % i.rt, '')
+            st = st.replace(' t%d = 0;' % i.rt, ' t%d = lm_op(t%d);' % (i.rt, i.rt))
         return st
 
     def lui_address(self, i, v):
@@ -1312,7 +1315,9 @@ class Lifter:
         if fmt == 5:
             return 'f[%d] = %s;' % (fs, self.R(i.rt))
         if fmt in (2, 6):
-            return self.W(i.rt, '0ull') if fmt == 2 else None       # fcsr: rounding mode stays the default
+            if fmt == 2:
+                return self.W(i.rt, 'lift_cfc1()' if fs == 31 else '0ull')
+            return 'lift_ctc1((uint32_t)%s);' % self.R(i.rt) if fs == 31 else None
         if fmt in (0x10, 0x11):
             d = fmt == 0x11
             G = 'FD(f[%d])' if d else 'FS(f[%d])'
@@ -1330,12 +1335,12 @@ class Lifter:
                 return 'f[%d] = f[%d];' % (fd, fs)
             if fn == 7:
                 return P % ('-%s' % a)
-            rl = {8: 'llround', 9: '(int64_t)', 10: '(int64_t)ceil', 11: '(int64_t)floor'}
+            rl = {8: 'roundeven', 9: '', 10: 'ceil', 11: 'floor'}         # round.w and round.l: halves go to the even number
             if fn in rl:
-                return 'f[%d] = (uint64_t)(int64_t)%s(%s);' % (fd, rl[fn], a)
-            rw = {12: '(int32_t)lround', 13: '(int32_t)', 14: '(int32_t)ceil', 15: '(int32_t)floor'}
+                return 'f[%d] = lift_tol(%s(%s));' % (fd, rl[fn], a)
+            rw = {12: 'roundeven', 13: '', 14: 'ceil', 15: 'floor'}
             if fn in rw:
-                return 'f[%d] = (uint32_t)%s(%s);' % (fd, rw[fn], a)
+                return 'f[%d] = lift_toi(%s(%s));' % (fd, rw[fn], a)
             if fn == 0x11:
                 return 'if (fcc[%d] == %d) f[%d] = f[%d];' % ((i.w >> 18) & 7, (i.w >> 16) & 1, fd, fs)
             if fn == 0x12:
@@ -1347,9 +1352,9 @@ class Lifter:
             if fn == 0x21:
                 return 'f[%d] = DF((double)%s);' % (fd, a)
             if fn == 0x24:
-                return 'f[%d] = (uint32_t)(int32_t)lrint(%s);' % (fd, a)
+                return 'f[%d] = lift_toi(lift_rint(%s));' % (fd, a)
             if fn == 0x25:
-                return 'f[%d] = (uint64_t)(int64_t)llrint(%s);' % (fd, a)
+                return 'f[%d] = lift_tol(lift_rint(%s));' % (fd, a)
             if fn >= 0x30:
                 return 'fcc[%d] = (%d && %s < %s) || (%d && %s == %s) || (%d && (%s != %s || %s != %s));' % (
                     (i.w >> 8) & 7, (fn >> 2) & 1, a, b, (fn >> 1) & 1, a, b, fn & 1, a, a, b, b)
@@ -1929,7 +1934,7 @@ def main():
             bodies.append(PROTO % img.fstart[addr] + ' { abort(); } /* %s */' % ex)
     e = img.elf
     with open(out / 'code.c', 'w') as w:
-        w.write('#include <stdint.h>\n#include <stdarg.h>\n#include <math.h>\n')
+        w.write('#include <stdint.h>\n#include <stdarg.h>\n#include <math.h>\nextern double roundeven(double);\n')
         w.write('extern void abort(void);\n')
         w.write('extern int32_t lift_syscall(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);\n')
         w.write('extern void sincos(double, double *, double *), sincosf(float, float *, float *);\n')

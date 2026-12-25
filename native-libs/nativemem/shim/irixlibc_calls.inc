@@ -1,6 +1,8 @@
 /* The remaining libc calls whose structures, numbers or error reporting differ (included by irixlibc64.c). */
+#include <ctype.h>
 #include <dirent.h>
 #include <grp.h>
+#include <locale.h>
 #include <poll.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
@@ -39,11 +41,28 @@ int irix_ftruncate(int fd, soff_t n) { return irix_ftruncate64(fd, n); }
 int irix_truncate64(const char *p, int64_t n) { int r = truncate64(p, n); SETERR(); return r; }
 int irix_truncate(const char *p, soff_t n) { return irix_truncate64(p, n); }
 #define ENUM(R, f, ...) { char *e_ = 0; R r_; errno = 0; r_ = f(s, &e_, ##__VA_ARGS__); SETERR(); if (e) STP(e, (uintptr_t)e_); return r_; }
-long irix_strtol(const char *s, char **e, int b) ENUM(long, strtol, b)
-unsigned long irix_strtoul(const char *s, char **e, int b) ENUM(unsigned long, strtoul, b)
-long long irix_strtoll(const char *s, char **e, int b) ENUM(long long, strtoll, b)
-unsigned long long irix_strtoull(const char *s, char **e, int b) ENUM(unsigned long long, strtoull, b)
-double irix_strtod(const char *s, char **e) ENUM(double, strtod)
+/* the C library's functions without the 0b numbers of C23, which its headers would choose here */
+extern long strtol_old(const char *, char **, int) __asm__("strtol");
+extern unsigned long strtoul_old(const char *, char **, int) __asm__("strtoul");
+extern long long strtoll_old(const char *, char **, int) __asm__("strtoll");
+extern unsigned long long strtoull_old(const char *, char **, int) __asm__("strtoull");
+long irix_strtol(const char *s, char **e, int b) ENUM(long, strtol_old, b)
+unsigned long irix_strtoul(const char *s, char **e, int b) ENUM(unsigned long, strtoul_old, b)
+long long irix_strtoll(const char *s, char **e, int b) ENUM(long long, strtoll_old, b)
+unsigned long long irix_strtoull(const char *s, char **e, int b) ENUM(unsigned long long, strtoull_old, b)
+/* IRIX's strtod knows decimal numbers only (lib/libc/src/math/atof.c): no "0x10", "inf" or "nan", which the C library takes too */
+static double decimal(const char *s, char **e)
+{
+    const char *p = s;
+    char dot = *localeconv()->decimal_point;
+    while (isspace((unsigned char)*p)) p++;
+    if (*p == '+' || *p == '-') p++;
+    if (p[0] == '0' && (p[1] | 32) == 'x') { *e = (char *)p + 1; return p > s && p[-1] == '-' ? -0.0 : 0; }
+    if (!isdigit((unsigned char)*p) && !(*p == dot && isdigit((unsigned char)p[1]))) { *e = (char *)s; return 0; }
+    return strtod(s, e);
+}
+double irix_strtod(const char *s, char **e) ENUM(double, decimal)
+double irix_atof(const char *s) { char *e; int was = errno; double r = decimal(s, &e); errno = was; return r; }
 void irix_syslog(int pri, const char *fmt, ...)
 {
     va_list a;

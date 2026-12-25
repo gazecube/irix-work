@@ -86,8 +86,10 @@ class Elf:
             return out
         for i in range(s['size'] // 16):
             n, v, z, info, other, sh = struct.unpack_from('>IIIBBH', self.data, s['off'] + 16 * i)
-            out.append(dict(no=i, name=self.cstr(self.dynstr, n) if n else '', value=v, size=z, bind=info >> 4,
-                            type=info & 15, shndx=sh))
+            name = self.cstr(self.dynstr, n) if n else ''
+            if name[:1].isdigit():                         # an obfuscated library (mental ray): the assembler would read a number
+                name = 'digit_' + name
+            out.append(dict(no=i, name=name, value=v, size=z, bind=info >> 4, type=info & 15, shndx=sh))
         return out
 
     # -- image ---------------------------------------------------------------------------

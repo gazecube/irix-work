@@ -25,6 +25,7 @@
 #ifndef LIFT64_MEM_H
 #define LIFT64_MEM_H
 #include <stdint.h>
+#include <fenv.h>
 
 #if __SIZEOF_POINTER__ == 8
 #define SH_BASE ((uint8_t *)0x200000000000ull)
@@ -137,7 +138,7 @@ static inline void ST4(uintptr_t a, uint32_t v, lift_tag t)
     if ((SH(c) & 0x0f) == ST_Q)
         lm_split_q(c);
     h = (a >> 2) & 1;
-    if ((t & T4) && (t & 3) == ST_RAW) code = ST_U;      /* bytes of unmarked memory stay that */
+    if ((t & T4) && ((t & 3) == ST_RAW || (t & 3) == ST_U)) code = ST_U;      /* what was read from unmarked memory (text, say) stays unmarked in the copy */
     if ((t & T4) && (t & 3) == ST_N) {                   /* units read as one word go back as they were */
         code = ST_N;
         qb = (t >> 2) & 3;
@@ -175,6 +176,7 @@ static inline void ST2(uintptr_t a, uint16_t v, lift_tag t)
         lm_split_q(c);
     q = (a >> 1) & 3;
     h = q >> 1;
+    if ((t & T2) && (t & 2) && ((SH(c) >> (2 * h)) & 3) == ST_U) { LM16(a) = v; return; }     /* unmarked memory copied to unmarked memory */
     if (((SH(c) >> (2 * h)) & 3) == ST_W)
         lm_split_w(c, h);
     if ((t & T2) && !(t & 3))                            /* two bytes read as one unit go back as bytes */
@@ -283,7 +285,10 @@ static inline void STU8(uintptr_t a, uint64_t v, lift_tag t)
 }
 
 /* result tag of a bit operation: the layout of the operand that came from memory */
-static inline lift_tag lm_bits(lift_tag a, lift_tag b) { return (a & (T4 | T2)) ? a : (b & (T4 | T2)) ? b : 0; }
+/* the tag after a bit operation: units stay units, but what came from unmarked memory is a computed number now, no copy any more (a flag set in a
+ * fresh block and then read as a byte) */
+static inline lift_tag lm_op(lift_tag t) { return ((t & T4) && ((t & 3) == ST_U || (t & 3) == ST_RAW)) || ((t & T2) && (t & 2)) || ((t & T8) && !(t & 0xff)) ? 0 : t; }
+static inline lift_tag lm_bits(lift_tag a, lift_tag b) { return lm_op((a & (T4 | T2)) ? a : (b & (T4 | T2)) ? b : 0); }
 
 /* Before a native function gets [a, a+n) through a typed pointer: it will read and write there with native widths
  * and knows nothing of the states.  Cells it covers whole become "unknown" as they are (lifted code wrote their fields
@@ -375,6 +380,17 @@ struct lift_class { const char *rec; uint32_t size; const struct lift_follow *fo
 /* the frame of a lifted function: its states are cleared when the function returns */
 struct lift_fr { void *p; unsigned long cells; };
 static inline void lift_fr_done(struct lift_fr *f) { __builtin_memset(&SH(f->p), 0, f->cells); }
+
+/* Floating point to integer.  What does not fit, infinities and NaN become the largest positive number, whatever the sign (the MIPS
+ * manual, and softfp in IRIX's kernel); the PC gives the smallest negative one.  v is rounded already, or loses its fraction here. */
+static inline uint32_t lift_toi(double v) { return v > -2147483649.0 && v < 2147483648.0 ? (uint32_t)(int32_t)v : 0x7fffffffu; }
+static inline uint64_t lift_tol(double v) { return v >= -9223372036854775808.0 && v < 9223372036854775808.0 ? (uint64_t)(int64_t)v : 0x7fffffffffffffffull; }
+/* cvt.w and cvt.l round the way the control register says; volatile, so that the compiler leaves it between two changes of that register */
+static inline double lift_rint(double v) { volatile double x = v, r = __builtin_rint(x); return r; }
+/* ctc1 and cfc1 of the control register: of it, only the rounding mode exists here (0 nearest, 1 to zero, 2 up, 3 down).  SGI's older
+ * compilers (O32, MIPS I) turn a double into an int by setting "to zero", cvt.w and setting it back. */
+static inline uint32_t lift_cfc1(void) { switch (fegetround()) { case FE_TOWARDZERO: return 1; case FE_UPWARD: return 2; case FE_DOWNWARD: return 3; } return 0; }
+static inline void lift_ctc1(uint32_t v) { static const int m[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD }; if (fegetround() != m[v & 3]) fesetround(m[v & 3]); }
 
 /* dmult / dmultu: the low half of the 128-bit product is returned, the high half stored */
 static inline uint64_t lift_mul64(uint64_t a, uint64_t b, int sign, uint64_t *hi)
