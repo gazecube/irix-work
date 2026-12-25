@@ -1,0 +1,30 @@
+#!/bin/sh
+# /etc/shutdown for the IRIX desktop.  Same interface as IRIX's (eoe/cmd/initpkg/shutdown.sh):
+# shutdown [-y] [-g<grace>] [-i<initstate>] [msg]
+# initstate 0 (default) = power off, 5 = halt to firmware (power off here), 6 = reboot,
+# 1/s/S = single user.  Hands over to the shutdown of the host's init.
+# SHUTDOWN_TEST=1 only says what would be done.
+state=0 grace=60 msg=
+for a in "$@"; do
+    case "$a" in
+    -y)  ;;
+    -i*) state=${a#-i} ;;
+    -g*) grace=${a#-g} ;;
+    *)   msg="$msg $a" ;;
+    esac
+done
+case "$grace" in ''|*[!0-9]*) grace=60 ;; esac
+case "$state" in
+0|5)   what="-h -P" ;;
+6)     what=-r ;;
+1|s|S) what= ;;
+*)     echo "shutdown: initstate $state is not for system shutdown" >&2; exit 1 ;;
+esac
+if [ "$SHUTDOWN_TEST" ]; then
+    echo "after $grace s: /sbin/shutdown $what now$msg"
+    exit 0
+fi
+sync
+[ "$grace" -gt 0 ] && sleep "$grace"
+sync
+exec /sbin/shutdown $what now $msg
