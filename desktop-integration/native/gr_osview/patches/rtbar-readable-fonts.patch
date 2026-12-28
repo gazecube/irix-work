@@ -1,0 +1,7 @@
+--- rtbar.c
++++ rtbar.c
+@@ -1327,3 +1327,3 @@
+ 					pntsz, defalphasz, alphasz);
+-			while (alphasz > defalphasz) {
++			while (alphasz > defalphasz && pntsz > 7.0) {	/* still readable */
+ 				pntsz -= 0.25;

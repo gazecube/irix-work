@@ -238,6 +238,8 @@ long getgdesc(long inq)
     switch (inq) {
     case GD_XPMAX: return DisplayWidth(dpy, scr);
     case GD_YPMAX: return DisplayHeight(dpy, scr);
+    case GD_XMMAX: return DisplayWidthMM(dpy, scr) > 0 ? DisplayWidthMM(dpy, scr) : DisplayWidth(dpy, scr) * 254 / 960;
+    case GD_YMMAX: return DisplayHeightMM(dpy, scr) > 0 ? DisplayHeightMM(dpy, scr) : DisplayHeight(dpy, scr) * 254 / 960;
     case GD_BITS_NORM_SNG_CMODE: return 8;
     case GD_BITS_NORM_DBL_CMODE: return 8;
     case GD_BITS_NORM_SNG_RED: case GD_BITS_NORM_SNG_GREEN:
@@ -897,23 +899,34 @@ static XFontStruct *fm_load(const char *name, double size)
 {
     char low[64], pat[160];
     const char *fam = "helvetica", *wt = "medium", *sl = "r";
-    int px = size > 1.0 ? (int)(size + 0.5) : 12, i;
+    int px, i;                                            /* the size is in points */
     XFontStruct *f;
 
     ensure_dpy();
+    px = (int)(size * getgdesc(GD_YPMAX) * 25.4 / getgdesc(GD_YMMAX) / 72 + 0.5);
+    if (px < 5) px = 5;                                   /* smaller than anybody can read; the widths below follow the size asked for */
     for (i = 0; name && name[i] && i < 63; ++i)
         low[i] = (char)((name[i] >= 'A' && name[i] <= 'Z') ? name[i] + 32 : name[i]);
     low[i] = 0;
-    if (strstr(low, "courier") || strstr(low, "mono")) fam = "courier";
+    /* SGI's short names: Scn, HlvB, TmsI, Smb */
+    if (!strncmp(low, "scn", 3) || strstr(low, "screen")) fam = "screen";
+    else if (!strncmp(low, "tms", 3)) fam = "times";
+    else if (!strncmp(low, "smb", 3)) fam = "symbol";
+    if (i <= 5 && i > 3 && low[3] == 'b') wt = "bold";
+    if (i <= 5 && i > 3 && low[i - 1] == 'i') sl = !strcmp(fam, "times") ? "i" : "o";
+    if (!strcmp(fam, "screen")) ;
+    else if (strstr(low, "courier") || strstr(low, "mono")) fam = "courier";
     else if (strstr(low, "times") || strstr(low, "roman") || strstr(low, "serif")) fam = "times";
     else if (strstr(low, "symbol")) fam = "symbol";
     if (strstr(low, "bold")) wt = "bold";
     if (strstr(low, "oblique") || strstr(low, "italic")) sl = (strcmp(fam, "times") == 0) ? "i" : "o";
-    snprintf(pat, sizeof(pat), "-*-%s-%s-%s-normal--%d-*-*-*-*-*-iso8859-1", fam, wt, sl, px);
-    f = XLoadQueryFont(dpy, pat);
-    if (!f) {
-        snprintf(pat, sizeof(pat), "-*-%s-%s-%s-*-*-%d-*-*-*-*-*-*-*", fam, wt, sl, px);
-        f = XLoadQueryFont(dpy, pat);
+    /* bitmap fonts have a few sizes only: the next smaller one there is */
+    for (f = NULL; !f && px >= 5; px--) {
+        snprintf(pat, sizeof(pat), "-*-%s-%s-%s-normal--%d-*-*-*-*-*-iso8859-1", fam, wt, sl, px);
+        if (!(f = XLoadQueryFont(dpy, pat))) {
+            snprintf(pat, sizeof(pat), "-*-%s-%s-%s-*-*-%d-*-*-*-*-*-*-*", fam, wt, sl, px);
+            f = XLoadQueryFont(dpy, pat);
+        }
     }
     if (!f) f = XLoadQueryFont(dpy, "fixed");
     return f;
@@ -990,6 +1003,8 @@ long gl_d_fmgetstrwidth(fmfonthandle h, const char *s)
 { TR("gl_d_fmgetstrwidth"); 
     FmFont *f = (FmFont *)h;
     if (!f || !f->xf || !s) return 0;
+    /* an outline font shrinks with its size, down to nothing: gr_osview makes a font smaller until its text fits */
+    if (f->size < 5.0) return f->size > 0 ? (long)(XTextWidth(f->xf, s, (int)strlen(s)) * f->size / 5.0) : 0;
     return XTextWidth(f->xf, s, (int)strlen(s));
 }
 long gl_d_fmgetchrwidth(fmfonthandle h, const unsigned char c)

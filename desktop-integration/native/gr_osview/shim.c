@@ -102,10 +102,34 @@ void stg_sptr_read(char *s, long long *buf)
     *buf = KMEM_OFF_GFXINFO;
 }
 
+/* struct gfxinfo of the whole machine, for the first processor: the kernel module gfxinfo, and the graphics cards' interrupts */
+static void gfx_counts(uint32_t *w)
+{
+    static const struct { const char *name; int at; } c[] = { { "gswitch", 2 }, { "griioctl", 3 }, { "gswapbuf", 5 }, { "fifowait", 6 }, { "fifonowait", 7 } };
+    char l[1024], n[32];
+    unsigned long long v;
+    size_t k;
+    FILE *f;
+    if ((f = fopen("/proc/gfxinfo", "r"))) {
+        while (fscanf(f, "%31s %llu", n, &v) == 2)
+            for (k = 0; k < sizeof c / sizeof *c; k++) if (!strcmp(n, c[k].name)) w[c[k].at] = (uint32_t)v;
+        fclose(f);
+    }
+    if ((f = fopen("/proc/interrupts", "r"))) {
+        while (fgets(l, sizeof l, f)) {
+            char *p = strchr(l, ':'), *e;
+            if (!p || !(strstr(l, "radeon") || strstr(l, "amdgpu") || strstr(l, "nvidia") || strstr(l, "nouveau") || strstr(l, "i915"))) continue;
+            for (p++; (v = strtoull(p, &e, 10), e != p) && (*e == ' ' || *e == '\n'); p = e) w[4] += (uint32_t)v;
+        }
+        fclose(f);
+    }
+}
+
 void stg_vread(long long addr, void *buf, int len)
 {
     long pages = sysconf(_SC_PHYS_PAGES), psz = sysconf(_SC_PAGESIZE);
     memset(buf, 0, (size_t)len);
+    if (addr == KMEM_OFF_GFXINFO && len >= 32) gfx_counts(buf);
     if (addr == KMEM_OFF_PHYSMEM && len >= 4) {
         uint64_t bytes = (pages > 0 && psz > 0) ? (uint64_t)pages * (uint64_t)psz : 1ULL << 30;
         *(uint32_t *)buf = (uint32_t)(bytes / 16384u);
@@ -127,6 +151,21 @@ int irix_ioctl(int fd, unsigned long req, ...)
     va_start(ap, req);
     arg = va_arg(ap, void *);
     va_end(ap);
+    if (req == SIOCGIFCONF) {                   /* the kernel's records are shorter than ours, which have room for the counters */
+        struct { int len; char *buf; } *c = arg, h;
+        struct { char name[16]; struct sockaddr addr; } host[64];
+        struct ifreq *to = (struct ifreq *)c->buf;
+        int i, n;
+        h.len = sizeof host; h.buf = (char *)host;
+        if (syscall(54, fd, req, &h) < 0) return -1;
+        for (i = n = 0; i < h.len / (int)sizeof host[0] && (n + 1) * (int)sizeof *to <= c->len; i++, n++) {
+            memset(&to[n], 0, sizeof *to);
+            memcpy(to[n].ifr_ifrn.ifrn_name, host[i].name, 16);
+            to[n].ifr_ifru.ifru_addr = host[i].addr;
+        }
+        c->len = n * (int)sizeof *to;
+        return 0;
+    }
     if (req == SIOCGIFSTATS) {
         struct ifreq *ifr = (struct ifreq *)arg;
         FILE *f = fopen("/proc/net/dev", "r");
@@ -235,6 +274,9 @@ inventory_t *getinvent(void)
             inv_buf[i].inv_unit = inv_raw[i].inv_unit;
             inv_buf[i].inv_state = inv_raw[i].inv_state;
         }
+        /* a graphics board, as every SGI had one: with it gr_osview has its graphics bar */
+        for (i = 0; i < inv_count && inv_buf[i].inv_class != INV_GRAPHICS; ++i) ;
+        if (i == inv_count && inv_count < 64 && !access("/proc/gfxinfo", R_OK)) { memset(&inv_buf[i], 0, sizeof(inv_buf[i])); inv_buf[inv_count++].inv_class = INV_GRAPHICS; }
         inv_loaded = 1;
     }
     if (inv_pos >= inv_count)
@@ -252,3 +294,6 @@ void endinvent(void)
 {
     inv_pos = 0;
 }
+
+/* SGI's program tag, 0x100f: IRIX's file type rules know gr_osview by it (icon, double click with ~/.grosview, Alt with -a) */
+__asm__(".section .reginfo,\"\",@0x70000006\n\t.byte 0,0,0,0,0,0,0,1,0,0,16,15,0,0,0,0,0,0,0,0,0,0,0,0\n\t.previous");

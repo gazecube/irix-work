@@ -1,0 +1,50 @@
+--- drawbar.c
++++ drawbar.c
+@@ -267,2 +267,5 @@
+ 
++/* pages as megabytes, for the bars with TF_MBSCALE */
++#define MB(pages)	((double)(pages) / 64)		/* of 16 KB, as IrixKernelInfo.c counts them */
++
+ void
+@@ -277,3 +280,3 @@
+ 	if (barinfo->first == 1) {
+-		(*modtlimit)(cbp, (double) physmem);
++		(*modtlimit)(cbp, MB(physmem));
+ 		CBDRAWLEGEND(cbp);
+@@ -316,8 +319,8 @@
+ 	(*drawproc)(cbp, 
+-		(double)(physmem - (nrm->availrmem + nrm->bufmem)),
+-		(double)(nrm->bufmem),
+-		(double)(nrm->dchunkpages + nrm->dpages),
+-		(double)(nrm->chunkpages - nrm->dchunkpages),
+-		(double)(nrm->freemem),
+-		(double)(nrm->availrmem -
++		MB(physmem - (nrm->availrmem + nrm->bufmem)),
++		MB(nrm->bufmem),
++		MB(nrm->dchunkpages + nrm->dpages),
++		MB(nrm->chunkpages - nrm->dchunkpages),
++		MB(nrm->freemem),
++		MB(nrm->availrmem -
+ 			(nrm->freemem + nrm->chunkpages + nrm->dpages)));
+@@ -338,3 +341,3 @@
+ 	if (barinfo->first == 1) {
+-		(*modtlimit)(cbp, (double) physmem);
++		(*modtlimit)(cbp, MB(physmem));
+ 		CBDRAWLEGEND(cbp);
+@@ -343,9 +346,9 @@
+ 	(*drawproc)(cbp, 
+-		(double)(physmem - (nrm->availrmem + nrm->bufmem)),
+-		(double)(nrm->bufmem),
+-		(double)(nrm->dchunkpages + nrm->dpages),
+-		(double)(nrm->chunkpages - nrm->dchunkpages),
+-		(double)(nrm->freemem - nrm->emptymem),
+-		(double)(nrm->emptymem),
+-		(double)(nrm->availrmem -
++		MB(physmem - (nrm->availrmem + nrm->bufmem)),
++		MB(nrm->bufmem),
++		MB(nrm->dchunkpages + nrm->dpages),
++		MB(nrm->chunkpages - nrm->dchunkpages),
++		MB(nrm->freemem - nrm->emptymem),
++		MB(nrm->emptymem),
++		MB(nrm->availrmem -
+ 			(nrm->freemem + nrm->chunkpages + nrm->dpages)));

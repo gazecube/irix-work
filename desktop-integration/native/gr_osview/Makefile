@@ -14,10 +14,16 @@ build:
 build/%.o: $(SRC)/%.c | build
 	$(CC) $(CFLAGS) -c $< -o $@
 
-build/setup.c: $(SRC)/setup.c patches/setup-skip-missing-disk.patch | build
-	patch -s -o $@ $(SRC)/setup.c patches/setup-skip-missing-disk.patch
+build/setup.c: patches/setup-skip-missing-disk.patch
+# the memory bars count megabytes, not pages: from 1024 MB on SGI's own number format shows gigabytes, as for the disks
+build/drawbar.c: patches/drawbar-memory-in-gigabytes.patch
+build/initbar.c: patches/initbar-memory-in-gigabytes.patch
+# a wide font is made smaller until it fits, but not smaller than one can read
+build/rtbar.c: patches/rtbar-readable-fonts.patch
+build/setup.c build/drawbar.c build/initbar.c build/rtbar.c: build/%.c: $(SRC)/%.c | build
+	patch -s -o $@ $< $(filter patches/$*%,$^)
 
-build/setup.o: build/setup.c
+build/setup.o build/drawbar.o build/initbar.o build/rtbar.o: build/%.o: build/%.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 build/drawbar.o: CFLAGS += -Dargs=ap

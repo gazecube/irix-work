@@ -1,0 +1,10 @@
+--- initbar.c
++++ initbar.c
+@@ -177,2 +177,3 @@
+ {
++	cb.cb_flags |= TF_MBSCALE;
+ 	cb.cb_header = "Memory:   ";
+@@ -205,2 +206,3 @@
+ {
++	cb.cb_flags |= TF_MBSCALE;
+ 	cb.cb_header = "Memory:   ";
