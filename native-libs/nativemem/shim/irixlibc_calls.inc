@@ -24,7 +24,7 @@ E3(int, fchown, int, uid_t, gid_t) E1(int, chdir, cstr) E1(int, fchdir, int) E1(
 E1(int, remove, cstr) E2(int, mkfifo, cstr, mode_t) E3(int, mknod, cstr, mode_t, dev_t) E1(int, fsync, int) E2(int, flock, int, int)
 E3(int, lockf, int, int, off_t) E1(int, setuid, uid_t) E1(int, setgid, gid_t) E1(int, seteuid, uid_t) E1(int, setegid, gid_t)
 E2(int, setreuid, uid_t, uid_t) E2(int, setregid, gid_t, gid_t) E2(int, setpgid, pid_t, pid_t) E1(int, nice, int) E2(int, listen, int, int)
-E2(int, shutdown, int, int) E2(int, utime, cstr, const struct utimbuf *) E1(int, mkstemp, char *) E2(int, execv, cstr, char *const *)
+E2(int, shutdown, int, int) E1(int, mkstemp, char *) E2(int, execv, cstr, char *const *)
 E3(int, execve, cstr, char *const *, char *const *) E2(int, execvp, cstr, char *const *) E1(int, system, cstr)
 int irix_fork(void) { int r = fork(); SETERR(); return r; }
 int irix_setsid(void) { int r = setsid(); SETERR(); return r; }
@@ -94,6 +94,27 @@ static void tm_out(int *t, const struct tm *h) { int k; for (k = 0; k < 9; k++) 
 long irix_mktime(int *t) { struct tm h; long r; tm_in(&h, t); r = (long)mktime(&h); tm_out(t, &h); return r; }
 int *irix_localtime_r(const void *c, int *t) { struct tm h; time_t v = TIMEVAL(c); if (!localtime_r(&v, &h)) return 0; tm_out(t, &h); return t; }
 int *irix_gmtime_r(const void *c, int *t) { struct tm h; time_t v = TIMEVAL(c); if (!gmtime_r(&v, &h)) return 0; tm_out(t, &h); return t; }
+/* the time may lie there as the bytes of a file (xdm: /var/adm/lastlog); the host's functions would read it the wrong way round */
+struct tm *irix_localtime(const void *c) { time_t v = TIMEVAL(c); return localtime(&v); }
+struct tm *irix_gmtime(const void *c) { time_t v = TIMEVAL(c); return gmtime(&v); }
+char *irix_ctime(const void *c) { time_t v = TIMEVAL(c); return ctime(&v); }
+int irix_utime(const char *f, const void *t)
+{
+    struct utimbuf u;
+    int r;
+    if (t) { u.actime = TIMEVAL(t); u.modtime = TIMEVAL((const char *)t + sizeof(long)); }
+    r = utime(f, t ? &u : 0); SETERR();
+    return r;
+}
+int irix_utimes(const char *f, const void *t)
+{
+    struct timeval u[2];
+    const char *p = t;
+    int i, r;
+    for (i = 0; p && i < 2; i++) { u[i].tv_sec = TIMEVAL(p + 2 * i * sizeof(long)); u[i].tv_usec = TIMEVAL(p + (2 * i + 1) * sizeof(long)); }
+    r = utimes(f, t ? u : 0); SETERR();
+    return r;
+}
 char *irix_asctime(const int *t) { struct tm h; tm_in(&h, t); return asctime(&h); }
 char *irix_strptime(const char *s, const char *f, int *t) { struct tm h; char *r; tm_in(&h, t); r = strptime(s, f, &h); if (r) tm_out(t, &h); return r; }
 size_t irix_strftime(char *b, size_t n, const char *f, const int *t)

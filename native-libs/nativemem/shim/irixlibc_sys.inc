@@ -202,6 +202,18 @@ static int st_host(int t) { return t == 1 ? SOCK_DGRAM : t == 2 ? SOCK_STREAM : 
 int irix_socket(int d, int t, int p) { int r = socket(d, st_host(t), p); SETERR(); return r; }
 int irix_socketpair(int d, int t, int p, int *v) { int h[2], r = socketpair(d, st_host(t), p, h); SETERR(); if (!r) { ST4(W32(v, 0), (uint32_t)h[0], 0); ST4(W32(v, 1), (uint32_t)h[1], 0); } return r; }
 int irix_connect(int s, uintptr_t a, int n) { struct sockaddr_storage h; socklen_t l = sa_in(&h, a, (socklen_t)n); int r = connect(s, (void *)&h, l); SETERR(); return r; }
+/* a port below 1024; the address, the port with it, comes back in IRIX's form (mediad registers it with the port mapper as it is) */
+int irix_bindresvport(int s, uintptr_t a)
+{
+    struct sockaddr_storage h;
+    socklen_t l = sizeof(struct sockaddr_in);
+    int r;
+    if (a) sa_in(&h, a, 16);
+    r = bindresvport(s, a ? (struct sockaddr_in *)&h : NULL);
+    SETERR();
+    if (!r && a) { int n = 16; l = sizeof h; if (!getsockname(s, (struct sockaddr *)&h, &l)) sa_out(a, &n, &h, l); }
+    return r;
+}
 int irix_bind(int s, uintptr_t a, int n) { struct sockaddr_storage h; socklen_t l = sa_in(&h, a, (socklen_t)n); int r = bind(s, (void *)&h, l); SETERR(); return r; }
 #define NAMECALL(f) int irix_##f(int s, uintptr_t a, int *n) { struct sockaddr_storage h; socklen_t l = sizeof h; int r; memset(&h, 0, sizeof h); r = f(s, (void *)&h, &l); SETERR(); if (r >= 0) sa_out(a, n, &h, l); return r; }
 NAMECALL(accept) NAMECALL(getsockname) NAMECALL(getpeername)
@@ -228,6 +240,76 @@ long irix_recvfrom(int s, void *b, size_t n, int f, uintptr_t a, int *al)
     SETERR();
     if (r > 0) lm_raw(b, r);
     if (r >= 0) sa_out(a, al, &h, l);
+    return r;
+}
+/* messages in parts: IRIX's struct msghdr (name, its length, the parts, their number, and descriptors as a plain list: the "access rights") */
+#define MSGP(m, k) LDP((uintptr_t)(m) + (k) * 2 * sizeof(long), &g_)
+#define MSGI(m, k) ((int)LD4((uintptr_t)(m) + ((k) * 2 + 1) * sizeof(long), &g_))
+long irix_sendmsg(int s, const void *m, int f)
+{
+    struct sockaddr_storage h;
+    struct msghdr o = { 0 };
+    struct iovec v;
+    union { struct cmsghdr h; char room[CMSG_SPACE(64 * sizeof(int))]; } c;
+    lift_tag g_;
+    uintptr_t name = MSGP(m, 0), parts = MSGP(m, 1), rights = MSGP(m, 2);
+    int n = MSGI(m, 1), k, fds = rights ? MSGI(m, 2) / 4 : 0, e;
+    size_t all = 0, at = 0;
+    char *b;
+    long r;
+    for (k = 0; k < n; k++) all += LDP(parts + (2 * k + 1) * sizeof(long), &g_);
+    if (n < 0 || fds < 0 || fds > 64) { errno = EMSGSIZE; SETERR(); return -1; }
+    if (!(b = malloc(all + 1))) { SETERR(); return -1; }
+    for (k = 0; k < n; k++) {
+        size_t len = LDP(parts + (2 * k + 1) * sizeof(long), &g_);
+        void *w;
+        memcpy(b + at, lm_wire((void *)(uintptr_t)LDP(parts + 2 * k * sizeof(long), &g_), len, &w), len);
+        free(w);
+        at += len;
+    }
+    v.iov_base = b; v.iov_len = all;
+    o.msg_iov = &v; o.msg_iovlen = 1;
+    if (name) { o.msg_namelen = sa_in(&h, name, (socklen_t)MSGI(m, 0)); o.msg_name = &h; }
+    if (fds) {
+        memset(&c, 0, sizeof c);
+        o.msg_control = &c; o.msg_controllen = CMSG_SPACE(fds * sizeof(int));
+        c.h.cmsg_level = SOL_SOCKET; c.h.cmsg_type = SCM_RIGHTS; c.h.cmsg_len = CMSG_LEN(fds * sizeof(int));
+        for (k = 0; k < fds; k++) ((int *)CMSG_DATA(&c.h))[k] = (int)LD4(rights + 4 * k, &g_);
+    }
+    r = sendmsg(s, &o, msg_host(f));
+    e = errno; free(b); errno = r < 0 ? e : 0;
+    SETERR();
+    return r;
+}
+long irix_recvmsg(int s, void *m, int f)
+{
+    struct sockaddr_storage h;
+    struct msghdr o = { 0 };
+    struct iovec v[64];
+    union { struct cmsghdr h; char room[CMSG_SPACE(64 * sizeof(int))]; } c;
+    struct cmsghdr *q;
+    lift_tag g_;
+    uintptr_t name = MSGP(m, 0), parts = MSGP(m, 1), rights = MSGP(m, 2);
+    int n = MSGI(m, 1), k, room = rights ? MSGI(m, 2) / 4 : 0, got = 0;
+    long r, left;
+    if (n < 0 || n > 64) { errno = EMSGSIZE; SETERR(); return -1; }
+    for (k = 0; k < n; k++) { v[k].iov_base = (void *)(uintptr_t)LDP(parts + 2 * k * sizeof(long), &g_); v[k].iov_len = LDP(parts + (2 * k + 1) * sizeof(long), &g_); }
+    memset(&h, 0, sizeof h);
+    o.msg_iov = v; o.msg_iovlen = n;
+    if (name) { o.msg_name = &h; o.msg_namelen = sizeof h; }
+    if (room) { o.msg_control = &c; o.msg_controllen = sizeof c; }
+    r = recvmsg(s, &o, msg_host(f));
+    SETERR();
+    if (r < 0) return r;
+    for (k = 0, left = r; k < n && left > 0; k++) { size_t len = (size_t)left < v[k].iov_len ? (size_t)left : v[k].iov_len; lm_raw(v[k].iov_base, len); left -= (long)len; }
+    if (name) sa_out(name, (int *)((uintptr_t)m + sizeof(long)), &h, o.msg_namelen);
+    for (q = room ? CMSG_FIRSTHDR(&o) : 0; q; q = CMSG_NXTHDR(&o, q))
+        if (q->cmsg_level == SOL_SOCKET && q->cmsg_type == SCM_RIGHTS)
+            for (k = 0; k < (int)((q->cmsg_len - CMSG_LEN(0)) / sizeof(int)); k++) {
+                int d = ((int *)CMSG_DATA(q))[k];
+                if (got < room) ST4(rights + 4 * got++, (uint32_t)d, 0); else close(d);
+            }
+    ST4((uintptr_t)m + 5 * sizeof(long), (uint32_t)(4 * got), 0);
     return r;
 }
 static int so_host(int o)
@@ -344,15 +426,71 @@ void irix_get_myaddress(uintptr_t a)
 
 /* ---- the PRDA ----
  * A page at 0x200000 that the kernel gives every IRIX process: its number and a few more facts (struct prda_sys, <sys/prctl.h>),
- * and room for SGI's libraries behind them.  IRIS GL reads the process number there, libfpe its own part.  Members of a share
- * group share it here; on IRIX each has its own. */
+ * and room for SGI's libraries behind them.  IRIS GL reads the process number there, libfpe its own part; SGI's image library
+ * compares it with the owner of a lock.  Members of a share group are threads here, which cannot have pages of their own at one
+ * address: theirs lies elsewhere, and converted code asks lift_prda where. */
 #define PRDA_AT 0x200000ul
-#define PRDA_PID (*(volatile int *)(PRDA_AT + 0xe00))
-#define PRDA_RPID (*(volatile int *)(PRDA_AT + 0xe40))
-static void prda_pid(void) { PRDA_PID = PRDA_RPID = getpid(); }
+static __thread uintptr_t prda_own;                                       /* set in a member that sproc made */
+uintptr_t lift_prda(void) { return prda_own ? prda_own : PRDA_AT; }
+static void prda_pid(void) { *(volatile int *)(lift_prda() + 0xe00) = *(volatile int *)(lift_prda() + 0xe40) = (int)syscall(SYS_gettid); }
+pid_t irix_getpid(void) { return prda_own ? *(volatile int *)(prda_own + 0xe00) : getpid(); }     /* a member has a number of its own: the one sproc returned */
 static void __attribute__((constructor(101))) prda_init(void)
 {
     if (mmap((void *)PRDA_AT, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != (void *)PRDA_AT) return;
     prda_pid();
     pthread_atfork(0, 0, prda_pid);
 }
+
+/* ---- XDR --------------------------------------------------------------------------------------------------------------------------
+ * SGI's own (irixsrc/rpc.o) puts numbers on the wire and takes them off.  Where they lie in the program they follow the marks: a record of
+ * two words that was filled in with one store of eight bytes has them the other way round for native code (mediad was asked for in vain). */
+#if __SIZEOF_POINTER__ == 4
+#define XDR_OP(x) ({ lift_tag o_; LD4((uintptr_t)(x), &o_); })          /* 0 encode, 1 decode, 2 free */
+#define XDR_NUM(name, type, GET, PUT) \
+extern int wire_xdr_##name(void *, type *); \
+int xdr_##name(void *x, uintptr_t p) { type v = 0; lift_tag t; unsigned op = XDR_OP(x); int r; (void)t; if (!op) v = (type)GET; r = wire_xdr_##name(x, &v); if (r && op == 1) PUT; return r; }
+#define XDR4(name, type) XDR_NUM(name, type, LD4(p, &t), ST4(p, (uint32_t)v, 0))
+#define XDR2(name, type) XDR_NUM(name, type, LD2(p, &t), ST2(p, (uint16_t)v, 0))
+#define XDR1(name, type) XDR_NUM(name, type, LD1(p), ST1(p, (uint8_t)v))
+#define XDR8(name, type) XDR_NUM(name, type, LD8(p, &t), ST8(p, (uint64_t)v, 0))
+XDR4(int, int) XDR4(u_int, unsigned) XDR4(long, long) XDR4(u_long, unsigned long) XDR4(enum, int) XDR4(bool, int) XDR4(int32, int) XDR4(uint32, unsigned) XDR4(time_t, long)
+XDR2(short, short) XDR2(u_short, unsigned short) XDR1(char, char) XDR1(u_char, unsigned char) XDR8(longlong_t, long long) XDR8(u_longlong_t, unsigned long long)
+extern int wire_xdr_float(void *, float *), wire_xdr_double(void *, double *), wire_xdr_opaque(void *, char *, unsigned);
+extern int wire_xdr_string(void *, char **, unsigned), wire_xdr_bytes(void *, char **, unsigned *, unsigned);
+int xdr_float(void *x, uintptr_t p) { union { uint32_t u; float f; } v = { 0 }; lift_tag t; unsigned op = XDR_OP(x); int r; if (!op) v.u = LD4(p, &t); r = wire_xdr_float(x, &v.f); if (r && op == 1) ST4(p, v.u, 0); return r; }
+int xdr_double(void *x, uintptr_t p) { union { uint64_t u; double d; } v = { 0 }; lift_tag t; unsigned op = XDR_OP(x); int r; if (!op) v.u = LD8(p, &t); r = wire_xdr_double(x, &v.d); if (r && op == 1) ST8(p, v.u, 0); return r; }
+int xdr_opaque(void *x, char *p, unsigned n)
+{
+    unsigned op = XDR_OP(x);
+    void *c = 0;
+    int r = wire_xdr_opaque(x, op || !n ? p : (char *)lm_wire(p, n, &c), n);
+    if (r && op == 1 && n) lm_raw(p, n);
+    free(c);
+    return r;
+}
+int xdr_bytes(void *x, uintptr_t pp, uintptr_t np, unsigned max)         /* the pointer and the length are the program's; so are the bytes */
+{
+    lift_tag t;
+    unsigned op = XDR_OP(x), n = LD4(np, &t);
+    char *p = (char *)(uintptr_t)LD4(pp, &t), *q = p;
+    void *c = 0;
+    int r;
+    if (!op && n && n <= max) q = (char *)lm_wire(p, n, &c);
+    r = wire_xdr_bytes(x, &q, &n, max);
+    if (op) { ST4(pp, (uint32_t)(uintptr_t)q, 0); if (r && op == 1) { ST4(np, n, 0); if (n) lm_raw(q, n); } }
+    free(c);
+    return r;
+}
+int xdr_string(void *x, uintptr_t pp, unsigned max)
+{
+    lift_tag t;
+    unsigned op = XDR_OP(x);
+    char *p = (char *)(uintptr_t)LD4(pp, &t), *q = p, *c = 0;
+    int r;
+    if (!op && p) lm_plain(p, lm_strlen(p) + 1, &c), q = c ? c : p;
+    r = wire_xdr_string(x, &q, max);
+    if (op) { ST4(pp, (uint32_t)(uintptr_t)q, 0); if (r && op == 1 && q) lm_raw(q, strlen(q) + 1); }
+    free(c);
+    return r;
+}
+#endif

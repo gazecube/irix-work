@@ -27,6 +27,7 @@
 #include <stdint.h>
 #include <fenv.h>
 
+uintptr_t lift_prda(void) __attribute__((const));       /* the PRDA of the process that asks: members of a share group are threads, each with its own */
 #if __SIZEOF_POINTER__ == 8
 #define SH_BASE ((uint8_t *)0x200000000000ull)
 #else
@@ -90,7 +91,7 @@ static inline uint64_t LD8(uintptr_t a, lift_tag *t)
     if (a & 7) { *t = 0; return LM64(a); }
     s = SH(a);
     *t = (lift_tag)(T8 | s);
-    if (s == 0 || (s & 0x0f) == ST_Q)
+    if ((s & 0x0f) == 0 || (s & 0x0f) == ST_Q)
         return LM64(a);
     return ((uint64_t)lm_half_get(a, s & 3, (s >> 4) & 3) << 32) | lm_half_get(a + 4, (s >> 2) & 3, (s >> 6) & 3);
 }
@@ -104,9 +105,9 @@ static inline void ST8(uintptr_t a, uint64_t v, lift_tag t)
     if (!(t & T8) || (s & 0x0f) == ST_Q) {              /* a computed value, or a copy of a 64-bit value */
         LM64(a) = v;
         SH(a) = ST_Q;
-    } else if (s == 0) {                                 /* a copy of memory lifted code never wrote */
+    } else if ((s & 0x0f) == 0) {                        /* a copy of memory lifted code never wrote */
         LM64(a) = v;
-        SH(a) = 0;
+        SH(a) = (uint8_t)s;
     } else {                                             /* a copy of narrower units: each back in its place */
         lm_half_put(a, s & 3, (s >> 4) & 3, (uint32_t)(v >> 32));
         lm_half_put(a + 4, (s >> 2) & 3, (s >> 6) & 3, (uint32_t)v);
@@ -138,7 +139,7 @@ static inline void ST4(uintptr_t a, uint32_t v, lift_tag t)
     if ((SH(c) & 0x0f) == ST_Q)
         lm_split_q(c);
     h = (a >> 2) & 1;
-    if ((t & T4) && ((t & 3) == ST_RAW || (t & 3) == ST_U)) code = ST_U;      /* what was read from unmarked memory (text, say) stays unmarked in the copy */
+    if ((t & T4) && ((t & 3) == ST_RAW || (t & 3) == ST_U)) code = ST_U, qb = (t & 3) == ST_U ? (t >> 2) & 3 : 0;      /* what was read from unmarked memory (text, say) stays unmarked in the copy */
     if ((t & T4) && (t & 3) == ST_N) {                   /* units read as one word go back as they were */
         code = ST_N;
         qb = (t >> 2) & 3;
@@ -176,11 +177,14 @@ static inline void ST2(uintptr_t a, uint16_t v, lift_tag t)
         lm_split_q(c);
     q = (a >> 1) & 3;
     h = q >> 1;
-    if ((t & T2) && (t & 2) && ((SH(c) >> (2 * h)) & 3) == ST_U) { LM16(a) = v; return; }     /* unmarked memory copied to unmarked memory */
+    /* Unmarked memory copied to unmarked memory stays that, text or number.  The bit of the half notes that it came as one unit: when a number
+     * is stored beside it, it is one too (two shorts of an XRectangle, the first copied, the second computed); beside a letter it is text. */
+    if ((t & T2) && (t & 2) && ((SH(c) >> (2 * h)) & 3) == ST_U) { LM16(a) = v; SH(c) |= (uint8_t)(0x10u << q); return; }
     if (((SH(c) >> (2 * h)) & 3) == ST_W)
         lm_split_w(c, h);
     if ((t & T2) && !(t & 3))                            /* two bytes read as one unit go back as bytes */
         native = 0;
+    if (!native && ((SH(c) >> (2 * h)) & 3) == ST_U) SH(c) &= (uint8_t)~(0x30u << (2 * h));
     LM16(a) = native ? v : lm_bs16(v);
     SH(c) = (uint8_t)((SH(c) & ~((3u << (2 * h)) | (0x10u << q))) | (ST_N << (2 * h)) | (native ? (0x10u << q) : 0));
 }
@@ -211,6 +215,7 @@ static inline void ST1(uintptr_t a, uint8_t v)
     h = (a >> 2) & 1;
     if (((SH(c) >> (2 * h)) & 3) == ST_W)
         lm_split_w(c, h);
+    if (((SH(c) >> (2 * h)) & 3) == ST_U) SH(c) &= (uint8_t)~(0x30u << (2 * h));                /* a letter: so is what was copied beside it */
     q = (a >> 1) & 3;
     s = SH(c);
     if (s & (0x10u << q)) {                              /* a 16-bit value becomes two bytes */
@@ -269,7 +274,7 @@ static inline uint64_t LDU8(uintptr_t a, lift_tag *t)
     if ((x & 3) == ST_RAW) x = T4;
     if ((y & 3) == ST_RAW) y = T4;
     *t = (lift_tag)(T8 | (x & 3) | (y & 3) << 2 | ((x >> 2) & 3) << 4 | ((y >> 2) & 3) << 6);
-    if (!(*t & 0xff)) return LM64(a);
+    if (!(*t & 0x0f)) return LM64(a);
     return (uint64_t)hi << 32 | lo;
 }
 static inline void STU8(uintptr_t a, uint64_t v, lift_tag t)
@@ -277,7 +282,7 @@ static inline void STU8(uintptr_t a, uint64_t v, lift_tag t)
     unsigned s = t & 0xff;
     if (!(a & 7)) { ST8(a, v, t); return; }
     if (!(t & T8) || (s & 0x0f) == ST_Q) { STU4(a, (uint32_t)(v >> 32), T4 | ST_W); STU4(a + 4, (uint32_t)v, T4 | ST_W); return; }
-    if (!s) { STU4(a, (uint32_t)v, T4 | ST_RAW); STU4(a + 4, (uint32_t)(v >> 32), T4 | ST_RAW); return; }
+    if (!(s & 0x0f)) { STU4(a, (uint32_t)v, T4 | ST_RAW); STU4(a + 4, (uint32_t)(v >> 32), T4 | ST_RAW); return; }
     if (!(s & 3)) s |= ST_RAW;
     if (!(s & 0x0c)) s |= ST_RAW << 2;
     STU4(a, (uint32_t)(v >> 32), (lift_tag)(T4 | (s & 3) | ((s >> 4) & 3) << 2));
@@ -287,7 +292,7 @@ static inline void STU8(uintptr_t a, uint64_t v, lift_tag t)
 /* result tag of a bit operation: the layout of the operand that came from memory */
 /* the tag after a bit operation: units stay units, but what came from unmarked memory is a computed number now, no copy any more (a flag set in a
  * fresh block and then read as a byte) */
-static inline lift_tag lm_op(lift_tag t) { return ((t & T4) && ((t & 3) == ST_U || (t & 3) == ST_RAW)) || ((t & T2) && (t & 2)) || ((t & T8) && !(t & 0xff)) ? 0 : t; }
+static inline lift_tag lm_op(lift_tag t) { return ((t & T4) && ((t & 3) == ST_U || (t & 3) == ST_RAW)) || ((t & T2) && (t & 2)) || ((t & T8) && !(t & 0x0f)) ? 0 : t; }
 static inline lift_tag lm_bits(lift_tag a, lift_tag b) { return lm_op((a & (T4 | T2)) ? a : (b & (T4 | T2)) ? b : 0); }
 
 /* Before a native function gets [a, a+n) through a typed pointer: it will read and write there with native widths

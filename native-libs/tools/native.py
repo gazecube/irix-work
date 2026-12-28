@@ -45,7 +45,7 @@ from elf_n32 import Elf                                    # noqa: E402
 import n32_install as inst                                 # noqa: E402
 
 # IGLOO is SGI's own IRIS GL on top of OpenGL, for machines without hardware for it
-LIBDIRS = ['usr/gfx/arch/IGLOO32', 'usr/lib32', 'lib32', 'usr/lib32/mips3', 'usr/lib32/internal', 'usr/lib32/mips3/dmedia/audioconverters', 'usr/sysadm/adminclass',
+LIBDIRS = ['usr/gfx/arch/IGLOO32', 'usr/lib32', 'lib32', 'usr/lib32/mips3', 'usr/lib32/internal', 'usr/lib32/imdModels', 'usr/lib/devicelib', 'usr/lib32/mips3/dmedia/audioconverters', 'usr/sysadm/adminclass',
            'usr/sysadm/catalogdso', 'usr/sysadm/paneldso', 'usr/sysadm/taskdso', 'usr/sysadm/authdso', 'usr/lib32/savers/modules']
 # the host's own, or ours from source
 NATIVE = {'libX11.so.1': ['-lX11'], 'libXext.so': ['-lXext'], 'libm.so': ['-lm'], 'libc.so.1': [], 'libgen.so': [], 'libdl.so': ['-ldl'],
@@ -74,6 +74,9 @@ SPECIAL = {
     'libfpe.so': {'rename': {'getinvent_r': 'lift_fpe_getinvent_r'}},
     # is the screen saver an N32 or an O32 program?
     'bin/haven': {'args': ['--replace', '0x10003bbc=lift_elf_n32']},
+    # they call into plug-ins that they load themselves (IRIX's linker let that pass)
+    'bin/sabgicons': {'with': ['SaDiskClass.so']},
+    'bin/sharefinder': {'with': ['SaRemotePrinterClass.so', 'SaRemoteDirectoryClass.so']},
     # The hardware page of the System Manager puts "MIPS" in front of every processor and looks for that word in hinv's answer.
     # Its buffers have 16 characters.
     'bin/ghinvMain': {'text': [('CPU: MIPS', 'CPU: '), ('CPU: MIPS %s ', 'CPU: %15s '), ('FPU: MIPS', 'FPU: '), ('FPU: MIPS %s ', 'FPU: %15s '),
@@ -185,7 +188,7 @@ def plan():
     todo = list(SPECIAL)
     for n, p in progs.items():
         if p.is_file():
-            todo += Elf(str(p)).needed + inst.BY_NAME.get(n, [])
+            todo += Elf(str(p)).needed + inst.BY_NAME.get(n, []) + SPECIAL.get('bin/' + n, {}).get('with', [])
     return progs, needed_by({}, todo)
 
 
@@ -357,6 +360,7 @@ class Item:
         self.dir = WORK / (('prog/' if prog else 'lib/') + re.sub(r'\W', '_', name))
         self.dir.mkdir(parents=True, exist_ok=True)
         self.sp = SPECIAL.get('bin/' + name if prog else name, {})
+        self.needed += [n for n in self.sp.get('with', []) if n not in self.needed]
         self.out = (BIN if prog else OUT) / name
         self.source = path                              # what is converted
         if 'text' in self.sp:
@@ -449,7 +453,8 @@ class Item:
             other = {'sigsetjmp': '__sigsetjmp', '_setoserror': 'setoserror', **self.sp.get('rename', {})}
             pairs = ['%s %s' % (u, other.get(u, 'irix_' + u)) for u in sorted(und & (shim | set(other)))]
             pairs += ['%s %s%s' % (u, 'irix_' if u[1:] in shim else '', u[1:]) for u in sorted(und - shim - set(other))
-                      if re.fullmatch(r'_[a-z]\w+', u) and u not in libc_names() and (u[1:] in shim or u[1:] in libc_names())] if 'headers' not in self.sp else []
+                      if re.fullmatch(r'_[a-z]\w+', u) and u not in libc_names() and u != '_clock'      # that is no clock, but the c-lock of <ulocks.h>
+                      and (u[1:] in shim or u[1:] in libc_names())] if 'headers' not in self.sp else []
             first = {p.split()[1]: p for p in reversed(pairs)}      # sysconf and _sysconf become one: objcopy takes that in two steps only
             again = [p for p in pairs if first[p.split()[1]] != p]
             pairs = [p for p in pairs if p not in again]

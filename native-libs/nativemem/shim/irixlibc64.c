@@ -101,19 +101,33 @@ int posix_memalign(void **o, size_t a, size_t n) { void *p = unmarked(__libc_mem
 void free(void *p) { __libc_free(p); }
 
 /* memory handed out to lifted code starts unmarked, and marks do not outlive the block */
-void *irix_malloc(size_t n) { void *p = malloc(n); if (p) sh_clear(p, malloc_usable_size(p)); return p; }
-void *irix_calloc(size_t a, size_t b) { void *p = calloc(a, b); if (p) sh_clear(p, malloc_usable_size(p)); return p; }
+/* A few bytes behind every block are free, as on IRIX, whose blocks were multiples of eight with a zero byte behind them: SGI's
+ * NEdit writes the end of a menu label one byte too far, which here destroyed the size of the next block. */
+#define SPARE 8
+/* And a block starts as zeros.  IRIX promises that as little as the host, but a program there has a heap of its own and gets fresh pages at
+ * its start, while here the host's libraries have used and freed plenty before: SGI's dtUtilities frees a field that it never set.  Large
+ * blocks come fresh from the kernel anyway. */
+#define ZEROED (64 << 10)
+void *irix_malloc(size_t n)
+{
+    void *p = malloc(n > (size_t)-1 - SPARE ? n : n + SPARE);
+    size_t u;
+    if (p) { u = malloc_usable_size(p); if (u <= ZEROED) memset(p, 0, u); sh_clear(p, u); }
+    return p;
+}
+void *irix_calloc(size_t a, size_t b) { size_t n; void *p = __builtin_mul_overflow(a, b, &n) || n > (size_t)-1 - SPARE ? NULL : calloc(1, n + SPARE); if (p) sh_clear(p, malloc_usable_size(p)); return p; }
 void irix_free(void *p) { if (p) sh_clear(p, malloc_usable_size(p)); free(p); }
 void *irix_realloc(void *p, size_t n)
 {
-    size_t old = p ? malloc_usable_size(p) / 8 : 0, keep;
+    size_t old = p ? (malloc_usable_size(p) + 7) / 8 : 0, keep;
     unsigned char *save = old ? malloc(old) : 0;
     void *q;
     if (save) { memcpy(save, &SH(p), old); memset(&SH(p), 0, old); }
-    q = realloc(p, n);
+    q = realloc(p, n && n <= (size_t)-1 - SPARE ? n + SPARE : n);
     if (q) {
         sh_clear(q, malloc_usable_size(q));
-        keep = malloc_usable_size(q) / 8 < old ? malloc_usable_size(q) / 8 : old;
+        keep = (malloc_usable_size(q) + 7) / 8;
+        if (keep > old) keep = old;
         if (save && !((uintptr_t)q & 7)) memcpy(&SH(q), save, keep);
     } else if (save && n) {
         memcpy(&SH(p), save, old);              /* the old block is still there */
@@ -708,7 +722,7 @@ void *irix_mmap64(void *a, size_t n, int prot, int fl, int fd, int64_t off)
     static uintptr_t next = 0x68000000;
     int h = fl & 0x13, k;                                             /* SHARED, PRIVATE and FIXED agree; the rest is advice */
     size_t room = (n + 0xfff) & ~(size_t)0xfff;
-    struct stat st;
+    struct stat st, dev;
     int file = fd >= 0 && !fstat(fd, &st) && !(S_ISCHR(st.st_mode) && st.st_rdev == makedev(1, 5));      /* /dev/zero */
     char *p;
     if (fd < 0) h |= MAP_ANONYMOUS;
@@ -726,6 +740,7 @@ void *irix_mmap64(void *a, size_t n, int prot, int fl, int fd, int64_t off)
     if (ILP32 && (uintptr_t)p == next) next += room + 0x1000;
     sh_clear(p, room);
     if (file) memset(&SH(p), ST_BYTES, room / 8);
+    if (file && S_ISCHR(st.st_mode) && !stat("/dev/mmem", &dev) && dev.st_rdev == st.st_rdev) memset(&SH(p), ST_Q, room / 8);   /* 64-bit registers of this machine */
     if (file && (fl & 1) && (prot & 2))
         for (k = 0; k < 64; k++) if (!shared_map[k].p) { shared_map[k].p = p; shared_map[k].n = n; break; }
     return p;
@@ -1346,11 +1361,31 @@ static int host_sysid(uintptr_t to)
     for (k = 0; k < 64; k += 4) ST4(to + (uintptr_t)k, k ? 0 : m[2] << 24 | m[3] << 16 | m[4] << 8 | m[5], 0);
     return 0;
 }
+static long mmem_says(const char *what)
+{
+    char p[80];
+    long v = -1;
+    FILE *f;
+    snprintf(p, sizeof p, "/sys/class/misc/mmem/cycle_%s", what);
+    if ((f = fopen(p, "r"))) { if (fscanf(f, "%ld", &v) != 1) v = -1; fclose(f); }
+    return v;
+}
 long syssgi(long a, long b, long c, long d, long e, long f)
 {
     if (a == 1 && b && syscall(IRIX_NR_syssgi, a, b, c, d, e, f) == -1 && errno == ENOSYS) {      /* SGI_SYSID */
         errno = 0;
         if (!host_sysid((uintptr_t)b)) return 0;
+    }
+    if (a == 13 || a == 165) {                           /* SGI_QUERY_CYCLECNTR, SGI_CYCLECNTR_SIZE: the counter in /dev/mmem (kernel module mmem) */
+        long r = syscall(IRIX_NR_syssgi, a, b, c, d, e, f);
+        if (r != -1) return r;
+        if ((r = mmem_says(a == 13 ? "address" : "bits")) >= 0) {
+            errno = 0;
+            if (a == 13 && b) ST4((uintptr_t)b, (uint32_t)mmem_says("period"), 0);
+            return r;
+        }
+        errno = ENODEV; SETERR();
+        return -1;
     }
     if (a == 5 && syscall(IRIX_NR_syssgi, a, b, c, d, e, f) == -1 && errno == ENOSYS) {      /* SGI_INVENT */
         errno = 0;
@@ -1583,7 +1618,8 @@ static const char *keep_c(const char *f, char *b, size_t n)
 int cftime(char *buf, const char *fmt, const long *clock)
 {
     char k[256];
-    time_t t = (time_t)*clock;
+    lift_tag g;
+    time_t t = ILP32 ? (time_t)(int32_t)LD4((uintptr_t)clock, &g) : (time_t)LD8((uintptr_t)clock, &g);
     const char *e = getenv("CFTIME");
     return (int)strftime(buf, 128, fmt && *fmt ? keep_c(fmt, k, sizeof k) : e && *e ? keep_c(e, k, sizeof k) : "%a %b %e %H:%M:%S %Z %Y", localtime(&t));
 }

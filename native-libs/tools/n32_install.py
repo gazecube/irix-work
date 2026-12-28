@@ -104,13 +104,61 @@ PROGS = {
     'ewmhd': '/usr/local/bin/ewmhd',
     'xdnd-motif': '/usr/local/bin/xdnd-motif',
     'screenshot': '/usr/local/bin/screenshot',
+    'mediad': '/usr/etc/mediad',
+    # the ones that ran in emulation until 2026-12-27
+    'bitmap': '/usr/bin/X11/bitmap',
+    'xedit': '/usr/bin/X11/xedit',
+    'xfontsel': '/usr/bin/X11/xfontsel',
+    'xprop': '/usr/bin/X11/xprop',
+    'xsm': '/usr/bin/X11/xsm',
+    'disableXhost': '/usr/lib/desktop/disableXhost',
+    'forceout': '/usr/lib/desktop/forceout',
+    'fserv': '/usr/lib/desktop/fserv',
+    'iconbooktocatalog': '/usr/lib/desktop/iconbooktocatalog',
+    'runout': '/usr/lib/desktop/runout',
+    'typeCache': '/usr/lib/desktop/typeCache',
+    'ConvertLayout': '/usr/sbin/ConvertLayout',
+    'PrintPanel': '/usr/sbin/PrintPanel',
+    'accessworkstation': '/usr/sbin/accessworkstation',
+    'cdplayer': '/usr/sbin/cdplayer',
+    'desktophelp': '/usr/sbin/desktophelp',
+    'dtUtilities': '/usr/sbin/dtUtilities',
+    'fftr': '/usr/sbin/fftr',
+    'filetype': '/usr/sbin/filetype',
+    'ftr2mime': '/usr/sbin/ftr2mime',
+    'imgview': '/usr/sbin/imgview',
+    'infosearch': '/usr/sbin/infosearch',
+    'isSuper': '/usr/sbin/isSuper',
+    'remotedir': '/usr/sbin/remotedir',
+    'routeprint': '/usr/sbin/routeprint',
+    'sfconvert': '/usr/sbin/sfconvert',
+    'sfinfo': '/usr/sbin/sfinfo',
+    'sfplay': '/usr/sbin/sfplay',
+    'soundplayer': '/usr/sbin/soundplayer',
+    'ssplay': '/usr/sbin/ssplay',
+    'sysmon': '/usr/sbin/sysmon',
+    'adddefpriv': '/usr/sysadm/bin/adddefpriv',
+    'addpriv': '/usr/sysadm/bin/addpriv',
+    'addprivuser': '/usr/sysadm/bin/addprivuser',
+    'checkpriv': '/usr/sysadm/bin/checkpriv',
+    'glossary': '/usr/sysadm/bin/glossary',
+    'ipanel': '/usr/sysadm/bin/ipanel',
+    'permissions': '/usr/sysadm/bin/permissions',
+    'privmgr': '/usr/sysadm/bin/privmgr',
+    'rmdefpriv': '/usr/sysadm/bin/rmdefpriv',
+    'rmpriv': '/usr/sysadm/bin/rmpriv',
+    'rmprivuser': '/usr/sysadm/bin/rmprivuser',
+    'sabgicons': '/usr/sysadm/bin/sabgicons',
+    'sharefinder': '/usr/sysadm/bin/sharefinder',
+    'sharemgr': '/usr/sysadm/bin/sharemgr',
+    'viewlog': '/usr/sysadm/bin/viewlog',
 }
 WITH = {'sysmgr': ['ghinvMain', 'memdetail', 'gfxinfo'], 'runcatalog': ['runtask', 'runexec', 'runpanel', 'runpriv', 'listProc', 'killproc']}
 # SGI's runpriv starts the helpers in privbin as root, for those whom /var/sysadm allows it; its own checks want everything owned by root
 MODE = {'runpriv': 0o4755}
 DIRS = {'runpriv': ['/var/sysadm/privhome']}
 # where a library lives, if not in /usr/lib32
-LIBDIRS = ['/usr/lib32/internal', '/usr/lib32/savers/modules'] + ['/usr/sysadm/' + d for d in ('adminclass', 'authdso', 'catalogdso', 'paneldso', 'taskdso')]
+LIBDIRS = ['/usr/lib32/internal', '/usr/lib32/imdModels', '/usr/lib/devicelib', '/usr/lib32/savers/modules'] + ['/usr/sysadm/' + d for d in ('adminclass', 'authdso', 'catalogdso', 'paneldso', 'taskdso')]
 # "menu": SGI's own Toolchest menu and what it starts that was never installed; files as they are, and links
 MENU = ['/usr/lib/X11/system.chestrc', '/usr/lib/X11/system.4Dwmrc', '/usr/sbin/winterm', '/usr/sbin/startconsole', '/usr/lib/desktop/togglexhost']
 LINKS = {'/usr/sbin/ipanel': '../../usr/sysadm/bin/ipanel', '/usr/sbin/SoftwareManager': 'swmgr', '/usr/bin/X11/xset': '../xset'}
@@ -131,7 +179,13 @@ BY_NAME = {
     'runcatalog': SYSADM['catalogdso'] + SYSADM['paneldso'],
     'runtask': SYSADM['taskdso'],
     'screensaver': ['glsavers.so', 'xlock.so'],
+    # what an icon on the desktop can stand for besides a file
+    'libimdModel.so': ['libSaRemovableMediaModel.so', 'libSaFoundPrinterModel.so', 'libImdHostModel.so', 'libImdURLModel.so', 'libImdURLDirModel.so', 'libImdURLFileModel.so'],
     'haven': ['haven.so'],
+    # only CD-ROM drives: a PC's hard disks must not be taken for Zip, Jaz or optical ones
+    'mediad': ['dev_cdrom.so', 'fmt_cdda.so', 'fmt_dos.so', 'fmt_efs.so', 'fmt_hfs.so', 'fmt_iso.so', 'fmt_xfs.so'],
+    'sabgicons': ['SaDiskClass.so'],
+    'sharefinder': ['SaRemotePrinterClass.so', 'SaRemoteDirectoryClass.so'],
     'libifl.so': ['libifl%s.so' % f for f in ('GIF', 'JFIF', 'PNG', 'SGI', 'TIFF', 'XBM', 'XPM', 'BMP', 'PPM')],
 }
 

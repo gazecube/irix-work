@@ -871,7 +871,7 @@ class Lifter:
         if self.jumping:
             return 's%d' % k
         # with a moving stack pointer the slot was filled as memory: often only its last four bytes (sw at +4), in the order of the marks
-        return 'lift_slot((uintptr_t)(r29 + %d))' % (8 * k) if self.dyn else '*(uint64_t *)(frame + %d)' % (8 * k)
+        return 'lift_slot((uintptr_t)(r29 + %d))' % (8 * k) if self.dyn else ('lift_slot((uintptr_t)(frame + %d))' if k in self.structargs else '*(uint64_t *)(frame + %d)') % (8 * k)
 
     def second_result(self, body):
         """r3 after a call is the callee's when the code goes on to read it before writing it."""
@@ -1155,6 +1155,8 @@ class Lifter:
             v = (i.immu << 16)
             if self.lui_address(i, v):
                 return W(rt, ADDR % ('(IMG + %d)' % (v - self.img.data_lo)), (v, True))
+            if self.lui_prda(i, v):
+                return W(rt, '(uint64_t)lift_prda()')           # not a known number: ori and load offsets are added to it as they come
             if v & 0x80000000:
                 v |= 0xffffffff00000000
             return W(rt, '0x%xull' % v, (v, False))
@@ -1220,7 +1222,15 @@ class Lifter:
         img = self.img
         if img.elf.etype != 2 or not img.tlo - 0x8000 <= v < img.hi + 0x8000:
             return False
-        inside = lambda a: img.tlo <= a < img.hi
+        return self.lui_becomes(i, v, lambda a: img.tlo <= a < img.hi, False)
+
+    def lui_prda(self, i, v):
+        """The page at 0x200000 that every IRIX process has for itself (PRDA)?  SGI's programs use the fields from 0xe00 on; with
+        anything else 0x200000 is a number."""
+        return v == 0x200000 and self.lui_becomes(i, v, lambda a: 0x200e00 <= a < 0x201000, True)
+
+    def lui_becomes(self, i, v, inside, prda):
+        img = self.img
         # Every way the code can go on from here counts: one may overwrite the register, another complete the address.
         kills = lambda j: j.op == 0 and j.rd == i.rt or (j.op in self.LD or 0x08 <= j.op <= 0x0f) and j.rt == i.rt
         todo, seen = [i.addr + 4], set()
@@ -1237,15 +1247,17 @@ class Lifter:
                 seen.add(at)
                 j = self.by[at]
                 at += 4
+                if prda and j.op == 0x0d and j.rs == i.rt and inside(v | j.immu):
+                    return True
                 if (j.op in self.LD or j.op in self.ST or j.op in (0x08, 0x09, 0x31, 0x35, 0x39, 0x3d)) and j.rs == i.rt:
                     if inside(v + j.imm):
                         return True
                     break
-                if j.op == 0 and j.fn in (0x21, 0x2d) and i.rt in (j.rs, j.rt):
+                if not prda and j.op == 0 and j.fn in (0x21, 0x2d) and i.rt in (j.rs, j.rt):
                     if v != 0x10000000 or img.data_lo < 0x10010000:
                         return True
                     break
-                if i.rt in (j.rs, j.rt) and (j.op == 0 or j.op in self.ST or j.op in BR or j.op == 0x0d) or kills(j):
+                if not prda and i.rt in (j.rs, j.rt) and (j.op == 0 or j.op in self.ST or j.op in BR or j.op == 0x0d) or kills(j):
                     break
                 slot = self.by.get(at)
                 if j.op == 0 and j.fn == 8:                     # a return, or a switch: on to its cases
@@ -1402,7 +1414,19 @@ class Lifter:
         homes = {i.rt for i in insns if i.op == 0x3f and i.rs == 29 and 5 <= i.rt <= 11 and i.imm == F - 8 * (12 - i.rt)}
         # ... and so does one that takes the address of the end of its frame (a frame pointer, alloca)
         beyond = any(i.op in (0x19, 0x09) and i.rs == 29 and i.rt != 29 and i.imm >= F for i in insns)
-        self.va = beyond or F > 0 and {10, 11} <= homes
+        # ... and one whose last register argument and the first on the stack are one structure, passed by value: it keeps the register
+        # at the end of its frame and reads the structure through its address
+        def across():
+            at = {}
+            for i in insns:
+                if i.op in (0x19, 0x09) and i.rs == 29 and F - 64 <= i.imm < F:
+                    at[i.rt] = i.imm
+                    continue
+                if (i.op in self.LD or i.op in (0x31, 0x35)) and i.rs != 29 and i.rs in at and at[i.rs] + i.imm >= F:
+                    return True
+                at.pop(i.rd if i.op == 0 else i.rt if i.op in self.LD or 0x08 <= i.op <= 0x0f or i.op == 0x19 else None, None)
+            return False
+        self.va = beyond or F > 0 and ({10, 11} <= homes or 11 in homes and across())
         # the stack pointer moves while the function runs (alloca, or a frame pointer restored into it): then it
         # is a real variable, and the frame sits above a reserve that the function may grow into
         def moves_sp(i):
@@ -1421,13 +1445,15 @@ class Lifter:
         # never loads them back and never takes their address.  A narrow store there (an int written to the last
         # four bytes of its slot, the big-endian lane) is widened to the whole slot, which is what the callee reads.
         # The same for the ninth floating-point argument and those after it (swc1: the first four bytes of the slot; sdc1).
-        stored, used, floats = set(), set(), set()
+        stored, used, floats, parts = set(), set(), set(), set()
         lim = min(8 * VA_SLOTS, F)
         for i in insns:
             if i.rs != 29 or not 0 <= i.imm < lim:
                 continue
             if i.op in self.ST and (i.rt != 28 or self.gpafter is not None):
                 stored.add(i.imm // 8)
+                if i.imm % 8 + self.ST[i.op][1] != 8:
+                    parts.add(i.imm // 8)
             elif i.op == 0x39 and i.imm % 8 == 0 or i.op == 0x3d:
                 floats.add(i.imm // 8)
             elif i.op in self.LD or i.op in (0x31, 0x35, 0x39, 0x1a, 0x1b, 0x2c, 0x2d):
@@ -1437,6 +1463,8 @@ class Lifter:
         floats = {k for k in floats - used if k < 8}
         self.floatargs = set() if self.dyn else floats
         self.outargs = set() if self.dyn else stored - used
+        # a structure passed by value lies there in its own words, not one number to a slot: put in piece by piece, or through its address
+        self.structargs = parts | used & stored
         # The first eight slots are passed on whatever else happens to them; further up are locals and saved registers
         # too, so there only the slots that look like arguments count (long XtVaCreateWidget lists).
         self.out_slots = max([k + 1 for k in stored | floats if k < 8] + [k + 1 for k in self.outargs], default=0)

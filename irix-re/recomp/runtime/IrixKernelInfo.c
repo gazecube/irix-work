@@ -147,11 +147,13 @@ static size_t inventory_scsi(IrixKinfoInvent *out, size_t n, size_t max)
         if (sscanf(e->d_name, "sc%dd%dl%d", &c, &u, &l) != 3 || l != 0) continue;
         snprintf(sys, sizeof sys, "/dev/scsi/%s", e->d_name);
         len = readlink(sys, link, sizeof link - 1);
-        if (len <= 0) continue;
-        link[len] = '\0';
-        sg = strrchr(link, '/');
-        sg = sg ? sg + 1 : link;
-        snprintf(sys, sizeof sys, "/sys/class/scsi_generic/%s/device/type", sg);
+        if (len > 0) {                                  /* a link to Linux's sg device */
+            link[len] = '\0';
+            sg = strrchr(link, '/');
+            sg = sg ? sg + 1 : link;
+            snprintf(sys, sizeof sys, "/sys/class/scsi_generic/%s/device/type", sg);
+        } else                                          /* the kernel module devscsi */
+            snprintf(sys, sizeof sys, "/sys/class/irix_scsi/scsi!%.64s/device/type", e->d_name);
         f = fopen(sys, "r");
         if (f) {
             if (fgets(buf, sizeof buf, f)) type = atoi(buf);

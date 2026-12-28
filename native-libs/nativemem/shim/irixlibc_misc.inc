@@ -202,6 +202,7 @@ int fp_class_f(float f) { uint32_t b; memcpy(&b, &f, 4); return fpclassify(f) ==
 /* where a file is read next, as a call of its own (the GIF, SGI and TIFF readers of libifl use it) */
 long tell(int fd) { return irix_lseek(fd, 0, SEEK_CUR); }
 /* the parts of an Origin; the kernel says no on every other machine */
+int get_num_modules(void) { return (int)syssgi(191 /* SGI_NUM_MODULES */, 0, 0, 0, 0, 0); }
 int get_module_info(int index, void *info, size_t size) { return (int)syssgi(192 /* SGI_MODULE_INFO */, index, (long)info, size, 0, 0); }
 /* libsaNetwork: what comes after a successful yp_bind, which there is not (irixlibc64.c), and the exports file */
 struct timeval _ypserv_timeout = { 5, 0 };

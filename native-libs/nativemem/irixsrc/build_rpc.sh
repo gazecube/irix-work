@@ -18,5 +18,11 @@ for f in auth_none auth_unix authunix_prot clnt_generic clnt_perror clnt_raw cln
 	gcc -m$1 -std=gnu89 -fpermissive -fPIC -O1 -w -fno-strict-aliasing -D_SGI_SOURCE -Dsgi=1 -I"$C/rpc_compat" -I"$I" -I"$S/lib/libc/src/rpc" -I"$S/lib/libc/inc" -I"$C/../../../userland/compat/include" -include "$C/rpc_compat/rpc_prelude.h" -include "$C/include/irix_types.h" -c "$O/rpc/$f.c" -o "$O/rpc/$f.o" 2> "$O/rpc/$f.err" || { echo "$f: $(grep -m2 error: "$O/rpc/$f.err" | cut -c1-220)"; rc=1; }
 done
 [ $rc = 0 ] || exit 1
+# the numbers and bytes of a converted program lie in its memory by its own rules: the layer reads and writes them (irixlibc_sys.inc: XDR), and
+# calls SGI's functions under these names for the stream
+if [ $1 = 32 ]; then
+	R=; for x in int u_int long u_long enum bool int32 uint32 time_t short u_short char u_char longlong_t u_longlong_t float double opaque string bytes; do R="$R --redefine-sym xdr_$x=wire_xdr_$x"; done
+	objcopy $R "$O/rpc/xdr.o"; objcopy $R "$O/rpc/xdr_float.o"
+fi
 gcc -m$1 -O1 -w -fPIC -c "$C/rpc_compat/rpc_glue.c" -o "$O/rpc/rpc_glue.o"
 ld -m $([ $1 = 32 ] && echo elf_i386 || echo elf_x86_64) -r "$O"/rpc/*.o -o "$O/rpc.o"

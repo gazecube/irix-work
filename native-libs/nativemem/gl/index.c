@@ -9,6 +9,8 @@
  *
  * Part of the libGL.so of gen_libgl.py: the functions here take the place of the plain jumps to the host's.
  */
+#define _GNU_SOURCE
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -18,6 +20,7 @@
 #include <dlfcn.h>
 #include <X11/Xatom.h>
 #include <string.h>
+#include <time.h>
 
 extern void *gl_real(const char *name);
 #define REAL(name) ({ static __typeof__(&name) f_; if (!f_) f_ = (__typeof__(&name))gl_real(#name); f_; })
@@ -358,13 +361,101 @@ static void show(void)
     p->dirty = 0;
 }
 
+/*
+ * Configurations (GLXFBConfig).  Mesa gives the same one for every visual; SGI's image library (libil) goes through all visuals this way,
+ * and took an 8 bit one for RGB.  And it uses on one connection to the server what it learned on another: Mesa's belong to their
+ * connection, so the numbers of those handed out are kept, and the one with the same number is taken.
+ */
+static struct { GLXFBConfig c; int id; } handed[512];
+static GLXFBConfig cfg_keep(Display *d, GLXFBConfig c)
+{
+    static unsigned next;
+    int id;
+    unsigned k;
+    if (!c || REAL(glXGetFBConfigAttrib)(d, c, GLX_FBCONFIG_ID, &id)) return c;
+    for (k = 0; k < 512 && handed[k].c; k++) if (handed[k].c == c) { handed[k].id = id; return c; }
+    k = next++ % 512;
+    handed[k].c = c;
+    handed[k].id = id;
+    return c;
+}
+static GLXFBConfig cfg_here(Display *d, GLXFBConfig c)              /* c, or its counterpart on this connection */
+{
+    GLXFBConfig *all, r = NULL;
+    int n = 0, i, id, want = -1;
+    unsigned k;
+    if (!c || !(all = REAL(glXGetFBConfigs)(d, DefaultScreen(d), &n))) return c;
+    for (i = 0; i < n; i++) if (all[i] == c) r = c;
+    for (k = 0; k < 512 && !r; k++) if (handed[k].c == c) want = handed[k].id;
+    for (i = 0; i < n && !r; i++) if (want >= 0 && !REAL(glXGetFBConfigAttrib)(d, all[i], GLX_FBCONFIG_ID, &id) && id == want) r = all[i];
+    XFree(all);
+    return r ? r : c;
+}
+GLXFBConfig glXGetFBConfigFromVisualSGIX(Display *d, XVisualInfo *v)
+{
+    GLXFBConfig *all, c = NULL;
+    int n = 0, i, id;
+    if (!v || !(all = REAL(glXGetFBConfigs)(d, v->screen, &n))) return NULL;
+    for (i = 0; i < n && !c; i++)
+        if (!REAL(glXGetFBConfigAttrib)(d, all[i], GLX_VISUAL_ID, &id) && id == (int)v->visualid) c = all[i];
+    XFree(all);
+    return cfg_keep(d, c);
+}
+GLXFBConfig *glXChooseFBConfigSGIX(Display *d, int screen, int *attribs, int *n)
+{
+    GLXFBConfig *l = REAL(glXChooseFBConfigSGIX)(d, screen, attribs, n);
+    int i;
+    for (i = 0; l && i < *n; i++) cfg_keep(d, l[i]);
+    return l;
+}
+int glXGetFBConfigAttribSGIX(Display *d, GLXFBConfig c, int a, int *v) { return REAL(glXGetFBConfigAttribSGIX)(d, cfg_here(d, c), a, v); }
+XVisualInfo *glXGetVisualFromFBConfigSGIX(Display *d, GLXFBConfig c) { return REAL(glXGetVisualFromFBConfigSGIX)(d, cfg_here(d, c)); }
+GLXContext glXCreateContextWithConfigSGIX(Display *d, GLXFBConfig c, int type, GLXContext share, Bool direct) { return REAL(glXCreateContextWithConfigSGIX)(d, cfg_here(d, c), type, share, direct); }
+GLXPbuffer glXCreateGLXPbufferSGIX(Display *d, GLXFBConfig c, unsigned w, unsigned h, int *a)
+{
+    int l[40], n = 0;                           /* not Mesa's own: as soon as there are attributes, it writes them over the size it sends */
+    l[n++] = GLX_PBUFFER_WIDTH; l[n++] = w;
+    l[n++] = GLX_PBUFFER_HEIGHT; l[n++] = h;
+    for (; a && *a && n < 38; a += 2) { l[n++] = a[0]; l[n++] = a[1]; }
+    l[n] = None;
+    return REAL(glXCreatePbuffer)(d, cfg_here(d, c), l);
+}
+
 void glXSwapBuffers(Display *d, GLXDrawable w)
 {
     if (!cur || w != cur->w->win) { REAL(glXSwapBuffers)(d, w); return; }
     REAL(glXSwapBuffers)(d, cur->w->buf);
     show();
 }
-void glFlush(void) { REAL(glFlush)(); if (cur && cur->w->dirty) show(); }
+/*
+ * Programs that draw straight into the visible buffer and never wait: on SGI's machines the graphics hardware set their speed,
+ * today they would run a thousand pictures a second.  Each of their pictures ends with glFlush, which waits here for its turn.
+ * IRIX_GL_RATE=pictures per second for any other program, 0 for no limit.
+ */
+static void pace(void)
+{
+    static const struct { const char *program; int rate; } known[] = { { "noof", 60 } };
+    static long period = -1;
+    static struct timespec next;
+    struct timespec now;
+    unsigned k;
+    const char *e;
+    if (!period) return;
+    if (period < 0) {
+        int rate = 0;
+        for (k = 0; k < sizeof known / sizeof *known; k++) if (!strcmp(program_invocation_short_name, known[k].program)) rate = known[k].rate;
+        if ((e = getenv("IRIX_GL_RATE"))) rate = atoi(e);
+        if (!(period = rate > 0 ? 1000000000L / rate : 0)) return;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (now.tv_sec < next.tv_sec || (now.tv_sec == next.tv_sec && now.tv_nsec < next.tv_nsec))
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL) == EINTR) ;
+    else next = now;                                             /* late: no hurry to catch up */
+    next.tv_nsec += period;
+    if (next.tv_nsec >= 1000000000L) next.tv_nsec -= 1000000000L, next.tv_sec++;
+}
+
+void glFlush(void) { REAL(glFlush)(); if (cur && cur->w->dirty) show(); pace(); }
 void glFinish(void) { REAL(glFinish)(); if (cur && cur->w->dirty) show(); }
 
 void glViewport(GLint x, GLint y, GLsizei w, GLsizei h)         /* a program calls it after its window changed size */

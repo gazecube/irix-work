@@ -81,8 +81,6 @@ static uint32_t aat32(uint32_t *p, uint32_t v) { return __sync_add_and_fetch(p, 
 uint32_t (*__test_and_set32)(uint32_t *, uint32_t) = tas32;
 uint32_t (*__test_then_add32)(uint32_t *, uint32_t) = taa32;
 uint32_t (*__add_then_test32)(uint32_t *, uint32_t) = aat32;
-int blockproc(int pid) { (void)pid; return fail(EINVAL); }        /* share-group scheduling: there are no share groups */
-int unblockproc(int pid) { (void)pid; return fail(EINVAL); }
 int mpin(void *a, size_t n) { (void)a; (void)n; return 0; }
 int munpin(void *a, size_t n) { (void)a; (void)n; return 0; }
 

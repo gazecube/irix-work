@@ -23,5 +23,15 @@ int main(void)
     for (u = 4; u >= 2; u -= 2) for (r = 1; r < u; r *= 2) { lift_tag t; uint32_t v; memset(&SH(a), 0, 8); memset(a, 0, 64);
         if (u == 4) { v = LD4((uintptr_t)a, &t) | 0x01020304; ST4((uintptr_t)a, v, lm_op(t)); } else { v = LD2((uintptr_t)a, &t) | 0x0102; ST2((uintptr_t)a, v, lm_op(t)); }
         n++; if (rd(a, r) != (r == 1 ? 0x01 : 0x0102)) bad++, printf("BAD flags set by %d, read by %d: %llx\n", u, r, (unsigned long long)rd(a, r)); }
+    /* a record of shorts that native code wrote (an XRectangle): some copied one by one, the others computed, in any order */
+    for (w = 0; w < 16; w++) for (before = 0; before < 2; before++) { lift_tag t; uint16_t x[4] = { 3, 700, 200, 18 };
+        memset(&SH(a), 0, 8); memset(&SH(b), 0, 8); memset(b, 0, 64); memcpy(a, x, 8);
+        for (i = 0; i < 4; i++) { int k = before ? 3 - i : i; uint16_t v = LD2((uintptr_t)a + 2 * k, &t); if (w >> k & 1) ST2((uintptr_t)b + 2 * k, v + 1, 0); else ST2((uintptr_t)b + 2 * k, v, t); }
+        for (i = 0; i < 4; i++) { uint16_t v = LD2((uintptr_t)b + 2 * i, &t); n++; if (v != x[i] + (w >> i & 1)) bad++, printf("BAD record of shorts, computed %x, field %d: %d for %d\n", w, i, v, x[i] + (w >> i & 1)); } }
+    /* text copied by halves, its last letters alone */
+    for (u = 1; u < 12; u++) { lift_tag t; memset(&SH(a), 0, 8); memset(&SH(b), 0, 8); memset(b, 0, 64); memcpy(a, "irix-on-gentoo", 15);
+        for (i = 0; i + 1 < u; i += 2) { uint16_t v = LD2((uintptr_t)a + i, &t); ST2((uintptr_t)b + i, v, t); }
+        for (; i < u; i++) ST1((uintptr_t)b + i, LD1((uintptr_t)a + i));
+        for (i = 0; i < u; i++) { n++; if (LD1((uintptr_t)b + i) != "irix-on-gentoo"[i]) bad++, printf("BAD text of %d, letter %d\n", u, i); } }
     printf("%d reads, %d combinations wrong\n", n, bad); return bad != 0;
 }

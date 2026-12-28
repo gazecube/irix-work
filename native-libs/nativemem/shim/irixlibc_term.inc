@@ -99,6 +99,61 @@ static int become_console(int fd)
     sigprocmask(SIG_SETMASK, &old, 0);
     return r;
 }
+/*
+ * IRIX's direct SCSI commands, <sys/dsreq.h>: the kernel module devscsi knows them.  The command and what is written go over as plain
+ * bytes, whatever widths the program stored them in.  On a kernel without the module /dev/scsi has links to Linux's sg devices, whose
+ * SG_IO does the same.
+ */
+#include <scsi/sg.h>
+struct ds32 { uint32_t flags, time, private_, cmdbuf; uint8_t cmdlen, p0[3]; uint32_t databuf, datalen, sensebuf; uint8_t senselen, p1[3]; uint32_t iovbuf; uint16_t iovlen, p2;
+              uint32_t link; uint16_t synch; uint8_t revcode, ret, status, msg, cmdsent, p3; uint32_t datasent; uint8_t sensesent, p4[3]; };
+static int ds_sg(int fd, struct ds32 *q)                         /* DS_ENTER by way of SG_IO */
+{
+    sg_io_hdr_t h = { .interface_id = 'S', .cmd_len = q->cmdlen, .cmdp = (void *)(uintptr_t)q->cmdbuf, .dxfer_len = q->datalen, .dxferp = (void *)(uintptr_t)q->databuf,
+                      .sbp = (void *)(uintptr_t)q->sensebuf, .mx_sb_len = q->flags & 2 ? q->senselen : 0, .timeout = q->time ? q->time : 60000,
+                      .dxfer_direction = !q->datalen ? SG_DXFER_NONE : q->flags & 0x200 ? SG_DXFER_TO_DEV : SG_DXFER_FROM_DEV };
+    if (q->flags & 0x85 || q->link) { q->ret = 0x20; return 0; }                             /* DSRT_UNIMPL */
+    if (ioctl(fd, SG_IO, &h)) return -1;
+    q->status = h.status; q->cmdsent = q->cmdlen; q->msg = 0;
+    q->datasent = q->datalen - (h.resid > 0 ? (uint32_t)h.resid : 0);
+    q->sensesent = h.sb_len_wr;
+    q->ret = h.host_status == 1 || h.host_status == 4 ? 0x36 : h.host_status == 3 ? 0x31 : h.host_status ? 0x37 : h.status == 2 ? h.sb_len_wr ? 0x33 : 0x32 : q->datasent < q->datalen ? 0x35 : 0x34;
+    return 0;
+}
+static int ds_ioctl(int fd, unsigned q, uintptr_t a)
+{
+    struct ds32 r;
+    unsigned char cmd[16], *out = 0;
+    uint32_t data, k;
+    lift_tag t;
+    int e, v;
+    if ((q & 0xff) != 101) {                                     /* DS_SET, DS_GET, DS_CONF: one int */
+        v = a ? (int)LD4(a, &t) : 0;
+        e = ioctl(fd, q, &v);
+        if (e && errno != EFAULT) { v = (q & 0xff) == 110 ? 0x31a : 0; e = 0; }
+        if (!e && a) ST4(a, (uint32_t)v, 0);
+        return e;
+    }
+    memset(&r, 0, sizeof r);
+    r.flags = LD4(a, &t); r.time = LD4(a + 4, &t); r.cmdbuf = LD4(a + 12, &t); r.cmdlen = LD1(a + 16); r.databuf = LD4(a + 20, &t); r.datalen = LD4(a + 24, &t);
+    r.sensebuf = LD4(a + 28, &t); r.senselen = LD1(a + 32); r.iovbuf = LD4(a + 36, &t); r.iovlen = LD2(a + 40, &t); r.link = LD4(a + 44, &t); r.synch = LD2(a + 48, &t);
+    if (r.cmdlen > sizeof cmd) { errno = EINVAL; return -1; }
+    for (k = 0; k < r.cmdlen; k++) cmd[k] = LD1(r.cmdbuf + k);
+    r.cmdbuf = (uint32_t)(uintptr_t)cmd;
+    data = r.databuf;
+    if (r.flags & 0x200 && r.datalen) {                          /* DSRQ_WRITE */
+        if (!(out = malloc(r.datalen))) { errno = ENOMEM; return -1; }
+        for (k = 0; k < r.datalen; k++) out[k] = LD1(data + k);
+        r.databuf = (uint32_t)(uintptr_t)out;
+    } else if (r.datalen) sh_clear((void *)(uintptr_t)data, r.datalen);
+    if (r.sensebuf && r.senselen) sh_clear((void *)(uintptr_t)r.sensebuf, r.senselen);
+    e = ioctl(fd, q, &r);
+    if (e && (errno == ENOTTY || errno == EINVAL || errno == EPERM)) { v = errno; e = ds_sg(fd, &r); if (e && errno == ENOTTY) errno = v; }
+    free(out);
+    if (e) return e;
+    ST1(a + 51, r.ret); ST1(a + 52, r.status); ST1(a + 53, r.msg); ST1(a + 54, r.cmdsent); ST4(a + 56, r.datasent, 0); ST1(a + 60, r.sensesent);
+    return 0;
+}
 int irix_ioctl(int fd, int req, ...)
 {
     va_list ap;
@@ -108,6 +163,7 @@ int irix_ioctl(int fd, int req, ...)
     int r;
     va_start(ap, req); a = va_arg(ap, uintptr_t); va_end(ap);
     if ((q & ~0xffu) == 0x7100) return proc_ioctl(fd, n, a);    /* 'q': <sys/procfs.h> */
+    if ((q & 0xff00) == 0x4400 && q >> 30 == 3) { r = ds_ioctl(fd, q, a); SETERR(); return r; }     /* 'D': <sys/dsreq.h> */
     if ((q & ~0xffu) == 0x5400) {                               /* 'T' */
         if (n == 1 || n == 201) return term_get(fd, a, n == 201, 1);
         if (n >= 2 && n <= 4) return term_set(fd, t_when[n - 2], a, 0, 1);
