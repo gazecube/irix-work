@@ -4,6 +4,7 @@
 #include <Xm/DrawingA.h>
 #include <X11/StringDefs.h>
 #include <X11/Xlib.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -18,6 +19,7 @@ extern "C" WidgetClass sgVisualDrawingAreaWidgetClass;
 
 extern "C" void ImdViewPanelPortableRendererChanged(Widget, ImdRenderer *);
 extern "C" void ImdViewPanelPortableResetViews(Widget);
+extern "C" void ImdViewPanelPortableScaleChanged(Widget);
 
 namespace
 {
@@ -150,8 +152,12 @@ extern "C" Widget ImdCreateViewPanel(Widget parent, char *name, Arg *args, Cardi
 
 extern "C" void ImdViewPanelAdoptRenderer(Widget widget, ImdRenderer *renderer)
 {
-    gViewPanelState[widget].renderer = renderer;
-    if (renderer) renderer->realize(widget);
+    ViewPanelState &state = gViewPanelState[widget];
+    state.renderer = renderer;
+    if (renderer) {
+        renderer->setScale(state.scale);
+        renderer->realize(widget);
+    }
     ImdViewPanelPortableRendererChanged(widget, renderer);
 }
 
@@ -170,9 +176,39 @@ extern "C" ImdLayout *ImdViewPanelGetLayout(Widget widget)
 
 extern "C" void ImdViewPanelSetScale(Widget widget, float scale, long arg0, long arg1)
 {
+    if (!widget)
+        return;
+
     ViewPanelState &state = gViewPanelState[widget];
-    state.scale = scale; state.scaleArg0 = arg0; state.scaleArg1 = arg1;
+    if (state.scale == scale && state.scaleArg0 == arg0 && state.scaleArg1 == arg1)
+        return;
+
+    state.scale = scale;
+    state.scaleArg0 = arg0;
+    state.scaleArg1 = arg1;
+
+    /*
+     * Original ImdViewPanelSetScale() @ 0x09687afc updates scale state and
+     * propagates it into the participating renderer/layout objects before it
+     * walks existing views to adjust geometry. It does not perform the host's
+     * former unconditional full draw followed by a second full draw after
+     * geometry discovery.
+     */
+    if (state.renderer)
+        state.renderer->setScale(scale);
+
+    if (XtIsRealized(widget))
+        ImdViewPanelPortableScaleChanged(widget);
 }
+
+extern "C" float ImdViewPanelGetScale(Widget widget)
+{
+    std::map<Widget, ViewPanelState>::iterator it = gViewPanelState.find(widget);
+    if (it == gViewPanelState.end())
+        return 1.0f;
+    return it->second.scale;
+}
+
 extern "C" void ImdViewPanelBeginBlockChanges(Widget widget) { ++gViewPanelState[widget].blockDepth; }
 extern "C" void ImdViewPanelEndBlockChanges(Widget widget)
 {
@@ -189,7 +225,12 @@ void ImdIconView::setLabel(const ImdString &label) { _portableLabel = label; }
 
 ImdIconPanel::ImdIconPanel(const char *name, Widget parent, Arg *args, int count)
     : _baseWidget(0),
-      _dragManager(0)
+      _dragManager(0),
+      _portableSelectedViews(),
+      _portableMultipleSelect(false),
+      _portableSelectBlockDepth(0),
+      _portableSelectionDirty(false),
+      _portablePanelEntered(false)
 {
     _baseWidget = ImdCreateViewPanel(parent, const_cast<char *>(name), args, static_cast<Cardinal>(count));
 
@@ -213,6 +254,170 @@ void ImdIconPanel::adoptView(ImdIconView *view, ImdIconView *parentView)
 }
 
 void ImdIconPanel::applySelectStrings(ImdIconView &view) { (void)view; }
+
+void ImdIconPanel::enableMultipleSelect(bool enabled)
+{
+    /* Original enableMultipleSelect() is an eight-byte state setter. */
+    _portableMultipleSelect = enabled;
+}
+
+void ImdIconPanel::beginSelectBlock()
+{
+    /* Original increments the select-block counter at N32 panel +0x5c. */
+    ++_portableSelectBlockDepth;
+}
+
+void ImdIconPanel::endSelectBlock()
+{
+    /* Original notifies when the outermost block closes. */
+    if (_portableSelectBlockDepth != 0)
+        --_portableSelectBlockDepth;
+    if (_portableSelectBlockDepth == 0 && _portableSelectionDirty)
+        selectNotify();
+}
+
+void ImdIconPanel::selectNotify()
+{
+    if (_portableSelectBlockDepth != 0) {
+        _portableSelectionDirty = true;
+        return;
+    }
+    _portableSelectionDirty = false;
+
+    /*
+     * The original invokes kSelectionChangedCallback here. The portable
+     * callback-object bridge is not reconstructed yet; redraw is the only
+     * host-visible side effect we can reproduce without inventing that ABI.
+     */
+    if (_baseWidget) ImdViewPanelRedraw(_baseWidget);
+}
+
+void ImdIconPanel::deselect()
+{
+    beginSelectBlock();
+    for (std::vector<ImdIconView *>::iterator it = _portableSelectedViews.begin();
+         it != _portableSelectedViews.end(); ++it) {
+        if (!*it) continue;
+        (*it)->setFlag(8u, false);
+        (*it)->setFlag(64u, false);
+    }
+    _portableSelectedViews.clear();
+    _portableSelectionDirty = true;
+    endSelectBlock();
+}
+
+void ImdIconPanel::toggleSelection(ImdIconView *view)
+{
+    if (!view) return;
+    const bool selected = view->getFlag(8u);
+    if (selected) {
+        view->setFlag(8u, false);
+        view->setFlag(64u, false);
+        _portableSelectedViews.erase(
+            std::remove(_portableSelectedViews.begin(), _portableSelectedViews.end(), view),
+            _portableSelectedViews.end());
+    } else {
+        view->setFlag(8u, true);
+        /*
+         * Original toggleSelection() checks panel byte +0x61 immediately
+         * after setting state 0x08. If the panel is not entered it also sets
+         * state 0x40 on the newly selected view.
+         */
+        if (!_portablePanelEntered)
+            view->setFlag(64u, true);
+        if (std::find(_portableSelectedViews.begin(), _portableSelectedViews.end(), view) ==
+            _portableSelectedViews.end())
+            _portableSelectedViews.push_back(view);
+    }
+    _portableSelectionDirty = true;
+}
+
+void ImdIconPanel::select(ImdIconView *view)
+{
+    if (!view) return;
+    beginSelectBlock();
+    if (_portableSelectedViews.size() != 1 ||
+        _portableSelectedViews.front() != view || !view->getFlag(8u)) {
+        for (std::vector<ImdIconView *>::iterator it = _portableSelectedViews.begin();
+             it != _portableSelectedViews.end(); ++it) {
+            if (!*it || *it == view) continue;
+            (*it)->setFlag(8u, false);
+            (*it)->setFlag(64u, false);
+        }
+        _portableSelectedViews.clear();
+        view->setFlag(8u, true);
+        view->setFlag(64u, !_portablePanelEntered);
+        _portableSelectedViews.push_back(view);
+        _portableSelectionDirty = true;
+    }
+    endSelectBlock();
+}
+
+void ImdIconPanel::extendSelect(ImdIconView *view)
+{
+    if (!view) return;
+    /* Binary: multi-select path is toggleSelection(view), then selectNotify(). */
+    if (_portableMultipleSelect) {
+        toggleSelection(view);
+        selectNotify();
+    } else {
+        select(view);
+    }
+}
+
+void ImdIconPanel::enter(ImdIconView *view)
+{
+    if (!view || view->getFlag(4u))
+        return;
+
+    /* enter() @ 0x0967d118: state 0x04 on, redraw only if not selected. */
+    view->setFlag(4u, true);
+    if (!view->getFlag(8u) && _baseWidget)
+        ImdViewPanelRedraw(_baseWidget);
+}
+
+void ImdIconPanel::leave(ImdIconView *view)
+{
+    if (!view || !view->getFlag(4u))
+        return;
+
+    /* leave() @ 0x0967d208: state 0x04 off, redraw only if not selected. */
+    view->setFlag(4u, false);
+    if (!view->getFlag(8u) && _baseWidget)
+        ImdViewPanelRedraw(_baseWidget);
+}
+
+void ImdIconPanel::leavePanel()
+{
+    /*
+     * Original leavePanel() @ 0x0967bab4 stores zero at panel +0x61, then
+     * walks the selected collection, sets state 0x40 true, and redraws each.
+     */
+    _portablePanelEntered = false;
+    for (std::vector<ImdIconView *>::iterator it = _portableSelectedViews.begin();
+         it != _portableSelectedViews.end(); ++it) {
+        if (*it)
+            (*it)->setFlag(64u, true);
+    }
+    if (_baseWidget && !_portableSelectedViews.empty())
+        ImdViewPanelRedraw(_baseWidget);
+}
+
+void ImdIconPanel::enterPanel()
+{
+    /*
+     * Original enterPanel() @ 0x0967bbbc stores one at panel +0x61, then
+     * walks the selected collection, clears state 0x40, and redraws each.
+     */
+    _portablePanelEntered = true;
+    for (std::vector<ImdIconView *>::iterator it = _portableSelectedViews.begin();
+         it != _portableSelectedViews.end(); ++it) {
+        if (*it)
+            (*it)->setFlag(64u, false);
+    }
+    if (_baseWidget && !_portableSelectedViews.empty())
+        ImdViewPanelRedraw(_baseWidget);
+}
 
 void
 ImdIconPanel::dragStart(int item, long x, long y, XEvent *event)
@@ -242,6 +447,20 @@ ImdIconPanel::dragEnd()
 void ImdIconPanel::portableResetViews(bool destroyViews)
 {
     /*
+     * SGI keeps non-owning drag-manager view references synchronized with view
+     * deletion through ImdDragManager::purgeDeleted() @ 0x09680b9c. The host
+     * reset path destroys a whole directory's views at once, so deliver that
+     * same purge event for each outgoing view before any object is released.
+     */
+    if (destroyViews && _dragManager) {
+        for (std::vector<ImdView *>::iterator it = _views.begin();
+             it != _views.end(); ++it) {
+            if (*it)
+                _dragManager->purgeDeleted(*it);
+        }
+    }
+
+    /*
      * Keep the temporary ViewPanel adoption table in the same lifecycle as
      * the panel-owned views. Original ImdViewPanelDeleteAllViews() removes the
      * adopted set before ImdIconPanel releases the view objects.
@@ -253,6 +472,10 @@ void ImdIconPanel::portableResetViews(bool destroyViews)
         for (std::vector<ImdView *>::iterator it = _views.begin(); it != _views.end(); ++it) delete *it;
     }
     _views.clear();
+    _portableSelectedViews.clear();
+    _portableSelectBlockDepth = 0;
+    _portableSelectionDirty = false;
+    _portablePanelEntered = false;
 }
 
 ImdIconPanel::~ImdIconPanel()

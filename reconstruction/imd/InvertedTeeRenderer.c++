@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -26,22 +27,45 @@ enum DrawMode {
 /*
  * Original ImdInvertedTeeRenderer binary anchors:
  *   ctor         0x09684198
+ *   setScale     0x0968421c
  *   setSize      0x096842f0
  *   getIconX     0x096b5b70
  *   getTextX     0x096b5bbc
  *   getTextY     0x096b5c08
  *
- * The ctor stores iconScale = scale * 0.5. The coordinate helpers prove
- * that both icon and text are horizontally centered in the ImdView width:
+ * setScale() calls ImdRenderer::setScale(float) and stores:
  *
- *   iconX = x + (scale * view.width - iconScale * 100) / 2
- *   textX = x + (scale * view.width - textWidth) / 2
+ *   iconScale = scale * 0.5
  *
- * At the default scale this makes the nominal 100x100 FTI geometry 50x50.
+ * The portable ImdView currently stores rendered pixel geometry rather than
+ * the original renderer's logical geometry, so host centering below operates
+ * on the resulting pixel extents once. The FTI geometry itself uses the exact
+ * binary-proven iconScale relationship.
  */
-static const double kDefaultScale = 1.0;
 static const double kDefaultIconScale = 0.5;
 static const double kFtiNominalExtent = 100.0;
+
+struct FtrPixmapCacheEntry
+{
+    Pixmap pixmap;
+    Display *display;
+    unsigned long lastUse;
+
+    FtrPixmapCacheEntry()
+        : pixmap(None), display(0), lastUse(0)
+    {
+    }
+
+    FtrPixmapCacheEntry(Pixmap p, Display *dpy, unsigned long use)
+        : pixmap(p), display(dpy), lastUse(use)
+    {
+    }
+};
+
+typedef std::map<std::string, FtrPixmapCacheEntry> FtrPixmapCache;
+FtrPixmapCache gFtrPixmapCache;
+unsigned long gFtrPixmapCacheSerial = 0;
+static const std::size_t kFtrPixmapCacheLimit = 96;
 
 static std::string trim(const std::string &s)
 {
@@ -100,12 +124,6 @@ static unsigned long colorFor(Widget w, const std::string &name)
     Pixel bg = 0;
     XtVaGetValues(w, XtNbackground, &bg, NULL);
 
-    /*
-     * IRIX fftr(1) documents these as the desktop's standard dynamic icon
-     * colors. In the normal state iconcolor is white, outlinecolor is black,
-     * and shadowcolor is dark gray. Selection/located/opened state remapping
-     * stays pending until the corresponding ImdIconView state bits are wired.
-     */
     if (name == "outlinecolor")
         return allocNamed(w, "black", BlackPixelOfScreen(XtScreen(w)));
     if (name == "shadowcolor")
@@ -115,12 +133,41 @@ static unsigned long colorFor(Widget w, const std::string &name)
     return bg;
 }
 
-static XPoint toXPoint(long x, long y, const FtiPoint &p)
+static unsigned long allocRgb(Widget w,
+                              unsigned short red,
+                              unsigned short green,
+                              unsigned short blue,
+                              unsigned long fallback)
+{
+    if (!w)
+        return fallback;
+
+    Display *dpy = XtDisplay(w);
+    if (!dpy)
+        return fallback;
+
+    Colormap cmap = None;
+    XtVaGetValues(w, XtNcolormap, &cmap, NULL);
+    if (cmap == None)
+        cmap = DefaultColormapOfScreen(XtScreen(w));
+
+    XColor color;
+    std::memset(&color, 0, sizeof(color));
+    color.red = red;
+    color.green = green;
+    color.blue = blue;
+    color.flags = DoRed | DoGreen | DoBlue;
+    if (!XAllocColor(dpy, cmap, &color))
+        return fallback;
+    return color.pixel;
+}
+
+static XPoint toXPoint(long x, long y, const FtiPoint &p, double iconScale)
 {
     XPoint out;
-    out.x = static_cast<short>(x + p.x * kDefaultIconScale);
+    out.x = static_cast<short>(x + p.x * iconScale);
     out.y = static_cast<short>(y +
-        (kFtiNominalExtent - p.y) * kDefaultIconScale);
+        (kFtiNominalExtent - p.y) * iconScale);
     return out;
 }
 
@@ -133,45 +180,48 @@ static std::string argument(const std::string &line)
     return trim(line.substr(a + 1, b - a - 1));
 }
 
-static void drawPrimitive(Widget w, GC gc, Window win, DrawMode mode,
+static void drawPrimitive(Widget w, GC gc, Drawable drawable, DrawMode mode,
                           const std::vector<FtiPoint> &points,
                           long x, long y,
                           unsigned long fillPixel,
-                          unsigned long outlinePixel)
+                          unsigned long outlinePixel,
+                          double iconScale)
 {
     if (points.empty()) return;
 
     std::vector<XPoint> xp(points.size());
     for (std::size_t i = 0; i < points.size(); ++i)
-        xp[i] = toXPoint(x, y, points[i]);
+        xp[i] = toXPoint(x, y, points[i], iconScale);
 
     Display *dpy = XtDisplay(w);
 
     if (mode == kPolygon || mode == kOutlinePolygon) {
         XSetForeground(dpy, gc, fillPixel);
-        XFillPolygon(dpy, win, gc, &xp[0],
+        XFillPolygon(dpy, drawable, gc, &xp[0],
                      static_cast<int>(xp.size()), Complex, CoordModeOrigin);
     }
 
     if (mode == kLine) {
         XSetForeground(dpy, gc, fillPixel);
-        XDrawLines(dpy, win, gc, &xp[0],
+        XDrawLines(dpy, drawable, gc, &xp[0],
                    static_cast<int>(xp.size()), CoordModeOrigin);
     } else if (mode == kClosedLine || mode == kOutlinePolygon) {
         std::vector<XPoint> closed(xp);
         closed.push_back(xp.front());
         XSetForeground(dpy, gc,
                        mode == kOutlinePolygon ? outlinePixel : fillPixel);
-        XDrawLines(dpy, win, gc, &closed[0],
+        XDrawLines(dpy, drawable, gc, &closed[0],
                    static_cast<int>(closed.size()), CoordModeOrigin);
     } else if (mode == kPoint) {
         XSetForeground(dpy, gc, fillPixel);
-        XDrawPoints(dpy, win, gc, &xp[0],
+        XDrawPoints(dpy, drawable, gc, &xp[0],
                     static_cast<int>(xp.size()), CoordModeOrigin);
     }
 }
 
-static bool drawFti(Widget w, const std::string &relative, long x, long y)
+static bool drawFti(Widget w, Drawable drawable,
+                    const std::string &relative, long x, long y,
+                    double iconScale)
 {
     static bool reportedMissingRoot = false;
     static bool reportedRoot = false;
@@ -193,12 +243,11 @@ static bool drawFti(Widget w, const std::string &relative, long x, long y)
 
     const std::string path = root + "/" + relative;
     std::ifstream in(path.c_str());
-    if (!in.good()) return false;
+    if (!in.good() || drawable == None) return false;
 
     Display *dpy = XtDisplay(w);
-    Window win = XtWindow(w);
-    if (win == None) return false;
-    GC gc = XCreateGC(dpy, win, 0, 0);
+    GC gc = XCreateGC(dpy, drawable, 0, 0);
+    if (!gc) return false;
 
     DrawMode mode = kNone;
     std::vector<FtiPoint> points;
@@ -232,14 +281,16 @@ static bool drawFti(Widget w, const std::string &relative, long x, long y)
             const std::string border = argument(line);
             outlinePixel = border.empty() ? colorFor(w, "outlinecolor")
                                           : colorFor(w, border);
-            drawPrimitive(w, gc, win, mode, points, x, y, pixel, outlinePixel);
+            drawPrimitive(w, gc, drawable, mode, points, x, y, pixel,
+                          outlinePixel, iconScale);
             mode = kNone;
             points.clear();
         } else if (starts(line, "endpolygon(") ||
                    starts(line, "endclosedline(") ||
                    starts(line, "endline(") ||
                    starts(line, "endpoint(")) {
-            drawPrimitive(w, gc, win, mode, points, x, y, pixel, outlinePixel);
+            drawPrimitive(w, gc, drawable, mode, points, x, y, pixel,
+                          outlinePixel, iconScale);
             mode = kNone;
             points.clear();
         } else if (starts(line, "move(")) {
@@ -251,9 +302,10 @@ static bool drawFti(Widget w, const std::string &relative, long x, long y)
             double px = 0.0, py = 0.0;
             if (havePen && std::sscanf(line.c_str(), "draw(%lf, %lf)", &px, &py) == 2) {
                 const FtiPoint next = { px, py };
-                XPoint seg[2] = { toXPoint(x, y, pen), toXPoint(x, y, next) };
+                XPoint seg[2] = { toXPoint(x, y, pen, iconScale),
+                                  toXPoint(x, y, next, iconScale) };
                 XSetForeground(dpy, gc, pixel);
-                XDrawLines(dpy, win, gc, seg, 2, CoordModeOrigin);
+                XDrawLines(dpy, drawable, gc, seg, 2, CoordModeOrigin);
                 pen = next;
             }
         } else if (starts(line, "pmv(")) {
@@ -268,16 +320,16 @@ static bool drawFti(Widget w, const std::string &relative, long x, long y)
             if (std::sscanf(line.c_str(), "pdr(%lf, %lf)", &px, &py) == 2)
                 points.push_back(FtiPoint{px, py});
         } else if (starts(line, "pclos(")) {
-            drawPrimitive(w, gc, win, kPolygon, points, x, y,
-                          pixel, outlinePixel);
+            drawPrimitive(w, gc, drawable, kPolygon, points, x, y,
+                          pixel, outlinePixel, iconScale);
             mode = kNone;
             points.clear();
         } else if (starts(line, "bclos(")) {
             const std::string border = argument(line);
             const unsigned long borderPixel = border.empty()
                 ? colorFor(w, "outlinecolor") : colorFor(w, border);
-            drawPrimitive(w, gc, win, kOutlinePolygon, points, x, y,
-                          pixel, borderPixel);
+            drawPrimitive(w, gc, drawable, kOutlinePolygon, points, x, y,
+                          pixel, borderPixel, iconScale);
             mode = kNone;
             points.clear();
         }
@@ -311,72 +363,342 @@ static LabelMetrics measureLabel(Display *dpy, GC gc, const ImdString &label)
     XFreeFontInfo(0, font, 1);
     return result;
 }
+
+static void drawSgiSelectedBorder(Widget widget,
+                                  Drawable drawable,
+                                  GC gc,
+                                  long x,
+                                  long y,
+                                  long width,
+                                  long height,
+                                  unsigned int iconState)
+{
+    /*
+     * Original libimdFtrGallery.so drawIcon__16ImdFtrImageXImpl... checks:
+     *
+     *     iconState & 0x2e
+     *
+     * and selects ImdFtrImageParams::selectedBorderWidth when any of those
+     * state bits are present. ImdIconPanel::select() uses state bit 0x08.
+     *
+     * __ct__17ImdFtrImageParamsGv proves the defaults:
+     *     borderWidth         = 1
+     *     selectedBorderWidth = 2
+     *
+     * The same draw routine then emits selectedBorderWidth concentric
+     * XDrawRectangle calls, moving x/y inward one pixel and shrinking width/
+     * height by two after each rectangle.
+     */
+    if (!widget || drawable == None || !gc || (iconState & 0x2eu) == 0u)
+        return;
+
+    Display *dpy = XtDisplay(widget);
+    if (!dpy || width <= 0 || height <= 0)
+        return;
+
+    /*
+     * ImdFtrIconXParams::setFillStyle(-127), used by the selected/special
+     * border path, is binary-proven to select:
+     *
+     *   foreground colormap entry 15 = #AAAAAA
+     *   background colormap entry  7 = #FFFFFF
+     *   8x8 stipple bytes           = 55 aa 55 aa 55 aa 55 aa
+     *   fill style                  = FillOpaqueStippled
+     */
+    static const char stippleBits[8] = {
+        static_cast<char>(0x55), static_cast<char>(0xaa),
+        static_cast<char>(0x55), static_cast<char>(0xaa),
+        static_cast<char>(0x55), static_cast<char>(0xaa),
+        static_cast<char>(0x55), static_cast<char>(0xaa)
+    };
+
+    const unsigned long gray = allocRgb(widget, 0xaaaa, 0xaaaa, 0xaaaa,
+                                         BlackPixelOfScreen(XtScreen(widget)));
+    const unsigned long white = allocRgb(widget, 0xffff, 0xffff, 0xffff,
+                                          WhitePixelOfScreen(XtScreen(widget)));
+    Pixmap stipple = XCreateBitmapFromData(dpy,
+                                            drawable,
+                                            stippleBits,
+                                            8,
+                                            8);
+    if (stipple == None)
+        return;
+
+    XSetForeground(dpy, gc, gray);
+    XSetBackground(dpy, gc, white);
+    XSetStipple(dpy, gc, stipple);
+    XSetFillStyle(dpy, gc, FillOpaqueStippled);
+
+    const int borderWidth = 2;
+    for (int i = 0; i < borderWidth; ++i) {
+        const long rectWidth = width - 1 - (2 * i);
+        const long rectHeight = height - 1 - (2 * i);
+        if (rectWidth < 0 || rectHeight < 0)
+            break;
+        XDrawRectangle(dpy,
+                       drawable,
+                       gc,
+                       static_cast<int>(x + i),
+                       static_cast<int>(y + i),
+                       static_cast<unsigned int>(rectWidth),
+                       static_cast<unsigned int>(rectHeight));
+    }
+
+    XSetFillStyle(dpy, gc, FillSolid);
+    XFreePixmap(dpy, stipple);
+}
+
+static std::string makeFtrPixmapCacheKey(Widget widget,
+                                         const std::vector<ImdString> &resources,
+                                         long iconExtent,
+                                         unsigned int depth,
+                                         unsigned long background,
+                                         unsigned int iconState)
+{
+    Colormap cmap = None;
+    XtVaGetValues(widget, XtNcolormap, &cmap, NULL);
+    if (cmap == None)
+        cmap = DefaultColormapOfScreen(XtScreen(widget));
+
+    char header[160];
+    std::snprintf(header,
+                  sizeof(header),
+                  "%p:%lu:%u:%ld:%lu:%u:",
+                  static_cast<void *>(XtDisplay(widget)),
+                  static_cast<unsigned long>(cmap),
+                  depth,
+                  iconExtent,
+                  background,
+                  iconState & 0x7fu);
+
+    std::string key(header);
+    for (std::size_t i = 0; i < resources.size(); ++i) {
+        key += resources[i].stdString();
+        key += '\x1f';
+    }
+    return key;
+}
+
+static void trimFtrPixmapCache()
+{
+    while (gFtrPixmapCache.size() > kFtrPixmapCacheLimit) {
+        FtrPixmapCache::iterator oldest = gFtrPixmapCache.end();
+        for (FtrPixmapCache::iterator it = gFtrPixmapCache.begin();
+             it != gFtrPixmapCache.end(); ++it) {
+            if (oldest == gFtrPixmapCache.end() ||
+                it->second.lastUse < oldest->second.lastUse)
+                oldest = it;
+        }
+
+        if (oldest == gFtrPixmapCache.end())
+            break;
+        if (oldest->second.pixmap != None && oldest->second.display)
+            XFreePixmap(oldest->second.display, oldest->second.pixmap);
+        gFtrPixmapCache.erase(oldest);
+    }
+}
 }
 
 ImdIconRenderer::ImdIconRenderer() : _portableWidget(0) {}
 ImdIconRenderer::~ImdIconRenderer() {}
 void ImdIconRenderer::realize(Widget widget) { _portableWidget = widget; }
 
-ImdInvertedTeeRenderer::ImdInvertedTeeRenderer() : ImdIconRenderer() {}
+ImdInvertedTeeRenderer::ImdInvertedTeeRenderer()
+    : ImdIconRenderer(), _portableIconScale(kDefaultIconScale)
+{
+}
+
 ImdInvertedTeeRenderer::~ImdInvertedTeeRenderer() {}
+
 void ImdInvertedTeeRenderer::realize(Widget widget)
 {
     ImdIconRenderer::realize(widget);
 }
 
-void ImdInvertedTeeRenderer::draw(ImdView &view, long x, long y)
+void ImdInvertedTeeRenderer::setScale(float scale)
 {
-    if (!_portableWidget || !XtIsRealized(_portableWidget)) return;
+    /*
+     * Original setScale__22ImdInvertedTeeRendererGf @ 0x0968421c calls the
+     * base renderer setScale() and, unless a private lock flag blocks it,
+     * stores scale * 0.5 as the icon scale at original +0x80.
+     */
+    ImdIconRenderer::setScale(scale);
+    _portableIconScale = static_cast<double>(scale) * 0.5;
+}
+
+bool ImdInvertedTeeRenderer::portableDrawToDrawable(ImdView &view,
+                                                     Drawable drawable,
+                                                     long x, long y)
+{
+    if (!_portableWidget || !XtIsRealized(_portableWidget) || drawable == None)
+        return false;
 
     ImdIconView *iconView = dynamic_cast<ImdIconView *>(&view);
-    if (!iconView) return;
+    if (!iconView) return false;
 
     Display *dpy = XtDisplay(_portableWidget);
-    Window win = XtWindow(_portableWidget);
-    if (!dpy || win == None) return;
+    if (!dpy) return false;
 
-    GC gc = XCreateGC(dpy, win, 0, 0);
+    GC gc = XCreateGC(dpy, drawable, 0, 0);
+    if (!gc) return false;
+
     const ImdString label = iconView->getLabel();
     const LabelMetrics metrics = measureLabel(dpy, gc, label);
 
-    const long iconExtent = static_cast<long>(
-        kFtiNominalExtent * kDefaultIconScale);
+    const long iconExtent = std::max<long>(1, static_cast<long>(
+        kFtiNominalExtent * _portableIconScale));
     const long viewWidth = std::max(iconExtent,
                                     static_cast<long>(metrics.width));
     const long viewHeight = iconExtent +
         static_cast<long>(metrics.ascent + metrics.descent);
 
-    /*
-     * Original setSize() writes the computed dimensions back to ImdView
-     * +0x0c/+0x10. Use the same source-level geometry fields in the portable
-     * view so hit-testing and dragging follow the renderer instead of the old
-     * fixed 84x84 host box.
-     */
     view.portableSetSize(viewWidth, viewHeight);
 
-    const long iconX = x + static_cast<long>(
-        (kDefaultScale * viewWidth - iconExtent) * 0.5);
-    const long textX = x + static_cast<long>(
-        (kDefaultScale * viewWidth - metrics.width) * 0.5);
+    /*
+     * Host geometry stores pixel extents already. Center the scaled FTI and
+     * unscaled Motif label in that pixel box once; multiplying viewWidth by
+     * _portableScale here would double-scale the host representation.
+     */
+    const long iconX = x + (viewWidth - iconExtent) / 2;
+    const long textX = x + (viewWidth - metrics.width) / 2;
     const long textBaselineY = y + iconExtent + metrics.ascent;
 
-    /*
-     * FTR ICON definitions are ordered compositions, not necessarily a single
-     * FTI. For example the shipped AsciiTextFile type draws generic.doc.fti
-     * followed by its text overlay, while Script layers a script glyph over
-     * generic.exec.closed.fti. The original ImdFtrGalleryX performs this
-     * composition internally; the portable renderer mirrors that order here.
-     */
     const std::vector<ImdString> &resources = iconView->portableIconResources();
-    for (std::size_t i = 0; i < resources.size(); ++i) {
-        const std::string resource = resources[i].stdString();
-        if (!resource.empty())
-            drawFti(_portableWidget, resource, iconX, y);
+
+    /*
+     * Original libimdFtrIcon.so exposes setupPixmap(), drawWithCache(),
+     * getCachePixmap(), getPixmap() and mask/cache machinery. The previous
+     * host path matched the offscreen composition architecture but rebuilt the
+     * same completed FTR raster separately for every visible view. Cache the
+     * completed raster by resource stack, rendered extent, icon state,
+     * colormap/background and drawable depth so repeated icons at the same
+     * scale become XCopyArea() operations, as the original cache names imply.
+     */
+    Window root = None;
+    int drawableX = 0;
+    int drawableY = 0;
+    unsigned int drawableWidth = 0;
+    unsigned int drawableHeight = 0;
+    unsigned int drawableBorder = 0;
+    unsigned int drawableDepth = 0;
+    const bool haveGeometry = XGetGeometry(dpy,
+                                            drawable,
+                                            &root,
+                                            &drawableX,
+                                            &drawableY,
+                                            &drawableWidth,
+                                            &drawableHeight,
+                                            &drawableBorder,
+                                            &drawableDepth) != 0;
+
+    Pixel background = WhitePixelOfScreen(XtScreen(_portableWidget));
+    XtVaGetValues(_portableWidget, XtNbackground, &background, NULL);
+
+    Pixmap iconPixmap = None;
+    std::string cacheKey;
+    if (haveGeometry && drawableDepth != 0) {
+        cacheKey = makeFtrPixmapCacheKey(_portableWidget,
+                                         resources,
+                                         iconExtent,
+                                         drawableDepth,
+                                         background,
+                                         iconView->portableFlags());
+        FtrPixmapCache::iterator cached = gFtrPixmapCache.find(cacheKey);
+        if (cached != gFtrPixmapCache.end()) {
+            cached->second.lastUse = ++gFtrPixmapCacheSerial;
+            iconPixmap = cached->second.pixmap;
+        }
+    }
+
+    if (iconPixmap == None && haveGeometry && drawableDepth != 0) {
+        iconPixmap = XCreatePixmap(dpy,
+                                   drawable,
+                                   static_cast<unsigned int>(iconExtent),
+                                   static_cast<unsigned int>(iconExtent),
+                                   drawableDepth);
+        if (iconPixmap != None) {
+            GC iconGC = XCreateGC(dpy, iconPixmap, 0, 0);
+            if (iconGC) {
+                XSetForeground(dpy, iconGC, background);
+                XFillRectangle(dpy,
+                               iconPixmap,
+                               iconGC,
+                               0,
+                               0,
+                               static_cast<unsigned int>(iconExtent),
+                               static_cast<unsigned int>(iconExtent));
+
+                for (std::size_t i = 0; i < resources.size(); ++i) {
+                    const std::string resource = resources[i].stdString();
+                    if (!resource.empty())
+                        drawFti(_portableWidget,
+                                iconPixmap,
+                                resource,
+                                0,
+                                0,
+                                _portableIconScale);
+                }
+
+                drawSgiSelectedBorder(_portableWidget,
+                                      iconPixmap,
+                                      iconGC,
+                                      0,
+                                      0,
+                                      iconExtent,
+                                      iconExtent,
+                                      iconView->portableFlags());
+                XFreeGC(dpy, iconGC);
+
+                FtrPixmapCacheEntry entry(iconPixmap,
+                                          dpy,
+                                          ++gFtrPixmapCacheSerial);
+                gFtrPixmapCache[cacheKey] = entry;
+                trimFtrPixmapCache();
+            } else {
+                XFreePixmap(dpy, iconPixmap);
+                iconPixmap = None;
+            }
+        }
+    }
+
+    if (iconPixmap != None) {
+        XCopyArea(dpy,
+                  iconPixmap,
+                  drawable,
+                  gc,
+                  0,
+                  0,
+                  static_cast<unsigned int>(iconExtent),
+                  static_cast<unsigned int>(iconExtent),
+                  static_cast<int>(iconX),
+                  static_cast<int>(y));
+    } else {
+        /* Defensive fallback for an unusual drawable with no usable depth. */
+        for (std::size_t i = 0; i < resources.size(); ++i) {
+            const std::string resource = resources[i].stdString();
+            if (!resource.empty())
+                drawFti(_portableWidget,
+                        drawable,
+                        resource,
+                        iconX,
+                        y,
+                        _portableIconScale);
+        }
+
+        drawSgiSelectedBorder(_portableWidget,
+                              drawable,
+                              gc,
+                              iconX,
+                              y,
+                              iconExtent,
+                              iconExtent,
+                              iconView->portableFlags());
     }
 
     if (!label.empty()) {
+        XSetFillStyle(dpy, gc, FillSolid);
         XSetForeground(dpy, gc, BlackPixelOfScreen(XtScreen(_portableWidget)));
-        XDrawString(dpy, win, gc,
+        XDrawString(dpy, drawable, gc,
                     static_cast<int>(textX),
                     static_cast<int>(textBaselineY),
                     label.c_str(),
@@ -384,4 +706,13 @@ void ImdInvertedTeeRenderer::draw(ImdView &view, long x, long y)
     }
 
     XFreeGC(dpy, gc);
+    return true;
+}
+
+void ImdInvertedTeeRenderer::draw(ImdView &view, long x, long y)
+{
+    if (!_portableWidget || !XtIsRealized(_portableWidget)) return;
+    const Window win = XtWindow(_portableWidget);
+    if (win == None) return;
+    (void)portableDrawToDrawable(view, win, x, y);
 }

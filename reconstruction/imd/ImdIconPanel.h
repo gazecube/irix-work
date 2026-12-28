@@ -14,9 +14,22 @@ class ImdDragManager;
 class ImdRenderer
 {
 public:
+    ImdRenderer() : _portableScale(1.0f) {}
     virtual ~ImdRenderer() {}
     virtual void realize(Widget) {}
     virtual void draw(ImdView &, long, long) {}
+
+    /*
+     * Original ImdRenderer::setScale(float) @ 0x09680024 simply stores the
+     * supplied float at renderer +0x20. Keep that behavior explicit in the
+     * host renderer hierarchy so ViewPanel scaling reaches the concrete icon
+     * renderer instead of being a dead state variable.
+     */
+    virtual void setScale(float scale) { _portableScale = scale; }
+    float scale() const { return _portableScale; }
+
+protected:
+    float _portableScale;
 };
 
 class ImdIconRenderer : public ImdRenderer
@@ -38,6 +51,20 @@ public:
     virtual ~ImdInvertedTeeRenderer();
     virtual void realize(Widget widget);
     virtual void draw(ImdView &view, long x, long y);
+    virtual void setScale(float scale);
+
+    /*
+     * Host drag-composition seam. Original ImdDragManager::drawDraggedItems()
+     * renders the selected view through a drag renderer rather than copying a
+     * rectangle out of the live ViewPanel. This helper keeps the portable
+     * renderer on that architecture by allowing the same view renderer to
+     * target the drag pixmap directly.
+     */
+    bool portableDrawToDrawable(ImdView &view, Drawable drawable,
+                                long x, long y);
+
+private:
+    double _portableIconScale;
 };
 
 class ImdLayout
@@ -151,6 +178,7 @@ extern "C" Widget ImdCreateViewPanel(Widget, char *, Arg *, Cardinal);
 extern "C" void ImdViewPanelAdoptRenderer(Widget, ImdRenderer *);
 extern "C" void ImdViewPanelAdoptLayout(Widget, ImdLayout *);
 extern "C" void ImdViewPanelSetScale(Widget, float, long, long);
+extern "C" float ImdViewPanelGetScale(Widget);
 extern "C" void ImdViewPanelBeginBlockChanges(Widget);
 extern "C" void ImdViewPanelEndBlockChanges(Widget);
 extern "C" ImdLayout *ImdViewPanelGetLayout(Widget);
@@ -178,6 +206,35 @@ public:
     virtual void adoptView(ImdIconView *view, ImdIconView *parentView = 0);
     virtual void applySelectStrings(ImdIconView &view);
 
+    /* Binary-proven ImdIconPanel selection surface. */
+    virtual void select(ImdIconView *view);
+    virtual void extendSelect(ImdIconView *view);
+    virtual void deselect();
+    virtual void toggleSelection(ImdIconView *view);
+    virtual void selectNotify();
+    void enableMultipleSelect(bool enabled);
+    void beginSelectBlock();
+    void endSelectBlock();
+
+    /*
+     * Original icon-state transitions recovered from libimdIconPanel.so:
+     * enter()/leave() toggle state 0x04 for the pointer-located view, while
+     * enterPanel()/leavePanel() clear/set state 0x40 on every selected view.
+     * Numeric values remain until the original EIconState enum spellings are
+     * recovered.
+     */
+    virtual void enter(ImdIconView *view);
+    virtual void leave(ImdIconView *view);
+    virtual void enterPanel();
+    virtual void leavePanel();
+
+    /*
+     * Host-only inspection seam. The original N32 getSelected()/
+     * getSelectedViewList() return the SGI collection at panel +0x20; this
+     * vector does not claim ABI equivalence.
+     */
+    const std::vector<ImdIconView *> &portableSelectedViews() const { return _portableSelectedViews; }
+
     /*
      * Original exported drag surface. The base dragStart() delegates to the
      * ImdDragManager stored by ImdIconPanel. The derived model-based panel
@@ -194,6 +251,13 @@ private:
     Widget _baseWidget;
     ImdDragManager *_dragManager;
     std::vector<ImdView *> _views;
+
+    /* Host storage for the binary-proven selection collection/state. */
+    std::vector<ImdIconView *> _portableSelectedViews;
+    bool _portableMultipleSelect;
+    unsigned int _portableSelectBlockDepth;
+    bool _portableSelectionDirty;
+    bool _portablePanelEntered;
 };
 
 #endif /* IRIX_RE_LIBIMDICONPANEL_IMDICONPANEL_H */
