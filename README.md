@@ -1,8 +1,12 @@
-# The IRIX desktop on x86 Linux
+# IRIX/x86
+
+**The IRIX desktop on x86 Linux.**
 
 SGI's own IRIX 6.5 desktop - 4Dwm, the Toolchest, fm, winterm, System Manager and the rest - as
 ordinary Linux programs. Not an emulator and not a lookalike: the original MIPS programs are
 translated to C once, compiled for i386, and then run like anything else.
+
+An independent project, not affiliated with or endorsed by SGI or HPE. IRIX is a trademark of its owner.
 
 > ## The old runtime is deprecated (December 2026)
 >

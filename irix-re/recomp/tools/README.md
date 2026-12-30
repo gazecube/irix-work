@@ -19,8 +19,8 @@ libcrypt.so is a good start. It is small, and its answers can be checked, becaus
 same result on every system:
 
 ```
-git clone https://github.com/gazecube/irix-work.git
-cd irix-work
+git clone https://github.com/gazecube/irix-x86.git
+cd irix-x86
 export IRIX_TREE=/path/to/your/irix
 python3 native-libs/tools/native.py lift $IRIX_TREE/usr/lib32/libcrypt.so
 ```
