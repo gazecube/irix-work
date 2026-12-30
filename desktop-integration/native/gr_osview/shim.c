@@ -225,8 +225,14 @@ int sysfs(int opcode, const char *name)
 
 static long meminfo_swap_blocks(const char *key)
 {
-    long long kb = 0;
-    irix_kinfo_meminfo(&key, &kb, 1);
+    FILE *f = fopen("/proc/meminfo", "r");
+    char line[256];
+    long kb = 0;
+    size_t n = strlen(key);
+    if (!f) return 0;
+    while (fgets(line, sizeof(line), f))
+        if (!strncmp(line, key, n) && line[n] == ':') { kb = atol(line + n + 1); break; }
+    fclose(f);
     return kb * 2;
 }
 
