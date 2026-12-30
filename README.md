@@ -6,6 +6,10 @@ SGI's own IRIX 6.5 desktop - 4Dwm, the Toolchest, fm, winterm, System Manager an
 ordinary Linux programs. Not an emulator and not a lookalike: the original MIPS programs are
 translated to C once, compiled for i386, and then run like anything else.
 
+![4Dwm with the Toolchest, fm, gr_osview, the Desks Overview and Puyo Puyo in a window](screenshots/desktop.png)
+
+*In daily use: 4Dwm, the Toolchest, fm, gr_osview and the Desks Overview, with a port of Puyo Puyo.*
+
 An independent project, not affiliated with or endorsed by SGI or HPE. IRIX is a trademark of its owner.
 
 > ## The old runtime is deprecated (December 2026)
@@ -89,6 +93,10 @@ Runs on the author's machine, but `make` does not build it yet:
 - SGI's own X server (Xsgi) with the visual login (xdm and Clogin) in front of the desktop
 - SGI's 3D demos: buttonfly, ideas, flight, atlantis and more
 - O32 programs: IconSmith, and Blender 1.80a in IRIS GL
+
+![SGI's demos atlantis, ideas and newton, and a shell that says Linux and i386](screenshots/demos.png)
+
+*SGI's own demos, on the original Xsgi: atlantis, ideas and newton.*
 
 Not yet: Open Inventor, most of the video and media programs, Software Manager.
 
