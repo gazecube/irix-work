@@ -1467,7 +1467,7 @@ class Lifter:
         self.structargs = parts | used & stored
         # The first eight slots are passed on whatever else happens to them; further up are locals and saved registers
         # too, so there only the slots that look like arguments count (long XtVaCreateWidget lists).
-        self.out_slots = max([k + 1 for k in stored | floats if k < 8] + [k + 1 for k in self.outargs], default=0)
+        self.out_slots = max([k + 1 for k in stored | floats if k < 8] + [k + 1 for k in stored - used], default=0)       # with a frame pointer too: its locals are reached through that
         # A callee-saved register that the function sets once, from the GOT, holds that address for the whole
         # function (a function pointer or a table base kept across a loop); reloading it from the frame on the way
         # out does not count.
