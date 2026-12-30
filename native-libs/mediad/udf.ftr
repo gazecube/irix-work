@@ -1,0 +1,35 @@
+# Discs that SGI's mediad knows through fmt_udf.so (not SGI's): films open in the player, others in fm.
+
+TYPE cdrom.bluray
+	LEGEND	Blu-ray disc
+	CMD OPEN	vlcmotif --play "bluray://`readlink -f $LEADERDEVICEFILE`"
+	CMD ALTOPEN	/usr/sbin/fm $LEADERMOUNTPOINT
+	CMD GETINFO	/usr/sysadm/bin/runpanel /usr/sysadm/catalogdf/SaRemovableMediaCatalog.cdf $LEADER
+	MENUCMD	"Browse Disc Contents"	/usr/sbin/fm $LEADERMOUNTPOINT
+	MENUCMD	":570:Eject CDROM"	/usr/lib/Eject $LEADERDEVICEFILE
+	ICON	{
+		include("iconlib/cdrom.film.fti");
+	}
+
+TYPE cdrom.dvdvideo
+	LEGEND	DVD video disc
+	CMD OPEN	vlcmotif --play "dvd://`readlink -f $LEADERDEVICEFILE`"
+	CMD ALTOPEN	/usr/sbin/fm $LEADERMOUNTPOINT
+	CMD GETINFO	/usr/sysadm/bin/runpanel /usr/sysadm/catalogdf/SaRemovableMediaCatalog.cdf $LEADER
+	MENUCMD	"Browse Disc Contents"	/usr/sbin/fm $LEADERMOUNTPOINT
+	MENUCMD	":570:Eject CDROM"	/usr/lib/Eject $LEADERDEVICEFILE
+	ICON	{
+		include("iconlib/cdrom.film.fti");
+	}
+
+TYPE cdrom.udf
+	LEGEND	UDF data disc
+	CMD OPEN	/usr/sbin/fm $LEADERMOUNTPOINT
+	CMD ALTOPEN	/usr/sbin/fm $LEADERMOUNTPOINT
+	CMD GETINFO	/usr/sysadm/bin/runpanel /usr/sysadm/catalogdf/SaRemovableMediaCatalog.cdf $LEADER
+	MENUCMD	":570:Eject CDROM"	/usr/lib/Eject $LEADERDEVICEFILE
+	ICON	{
+		include("iconlib/cdrom.loaded.fti");
+		include("iconlib/addon.iso9660.fti");
+	}
+

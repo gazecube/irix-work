@@ -166,7 +166,7 @@ TYPE DiscImageFile
     CMD ALTOPEN	{altopen}
     ICON	{{
 	include("/usr/lib/filetype/iconlib/generic.doc.fti");
-	include("{icondir}/vlc.fti");
+	include("{icondir}/vlc-disc-image.fti");
     }}
 
 TYPE DVDVideoDisc
@@ -178,8 +178,7 @@ TYPE DVDVideoDisc
     CMD ALTOPEN	fm $LEADER
     MENUCMD	"Browse Disc Contents"	fm $LEADER
     ICON	{{
-	include("/usr/lib/filetype/iconlib/generic.doc.fti");
-	include("{icondir}/vlc.fti");
+	include("{icondir}/vlc-disc.fti");
     }}
 
 TYPE BluRayDisc
@@ -191,8 +190,7 @@ TYPE BluRayDisc
     CMD ALTOPEN	fm $LEADER
     MENUCMD	"Browse Disc Contents"	fm $LEADER
     ICON	{{
-	include("/usr/lib/filetype/iconlib/generic.doc.fti");
-	include("{icondir}/vlc.fti");
+	include("{icondir}/vlc-disc.fti");
     }}
 '''
 

@@ -1,0 +1,3 @@
+# The IRIX names of CD-ROM drives, as mediad wants them: /dev/dsk/dks<c>d<t>vol and /dev/rdsk/dks<c>d<t>vol.
+# IRIX has no other disk names for them; the numbers are those of /dev/scsi/sc<c>d<t>l0.
+SUBSYSTEM=="block", KERNEL=="sr[0-9]*", SUBSYSTEMS=="scsi", KERNELS=="[0-9]*:[0-9]*:[0-9]*:[0-9]*", PROGRAM="/bin/sh -c 'IFS=:; set -- $$0; echo dks$$1d$$3vol' %b", SYMLINK+="dsk/%c rdsk/%c"
