@@ -16,6 +16,11 @@ done
 # SGI's programs want the screen in the name: settings are kept per screen (0.0)
 case $DISPLAY in *:*.*) ;; *) DISPLAY=$DISPLAY.0; export DISPLAY;; esac
 PATH=$PATH:/usr/sbin:/sbin:/usr/bin/X11; export PATH
+# xdm gives the time zone in IRIX's old form (MST7).  Today's programs do not know such names and fall back to UTC: the zone's own name
+if [ ! -f "/usr/share/zoneinfo/$TZ" ] || [ -z "$TZ" ]; then
+	z=`readlink /etc/localtime`; z=${z#*zoneinfo/}
+	[ -n "$z" ] && [ -f "/usr/share/zoneinfo/$z" ] && { TZ=$z; export TZ; }
+fi
 # The desks (4Dwmdesks, 4Dwmdeskname, 4Dwmsession): after a crash or a power cut the file last written can be empty, and 4Dwm would start with
 # one desk and save that.  So the last list that had desks in it is kept beside it (.good) and taken when the real one has none.  A list
 # prepared as 4Dwmdesks.restore is used once.
