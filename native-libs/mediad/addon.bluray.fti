@@ -1,0 +1,223 @@
+#	Path_0
+		color(iconcolor);
+		bgnpolygon();
+			vertex(11.40, 81.80);
+			vertex(47.40, 99.80);
+			vertex(47.40, 74.80);
+			vertex(11.40, 56.80);
+		endpolygon();
+
+#	Path_1
+		color(-68);
+		bgnpolygon();
+			vertex(13.43, 68.86);
+			vertex(13.80, 66.59);
+			vertex(14.49, 67.08);
+			vertex(13.43, 68.86);
+		endpolygon();
+
+#	Path_2
+		color(-68);
+		bgnpolygon();
+			vertex(13.80, 66.59);
+			vertex(15.43, 65.12);
+			vertex(16.61, 66.29);
+			vertex(14.49, 67.08);
+		endpolygon();
+
+#	Path_3
+		color(-68);
+		bgnpolygon();
+			vertex(15.43, 65.12);
+			vertex(18.21, 64.56);
+			vertex(19.53, 66.41);
+			vertex(16.61, 66.29);
+		endpolygon();
+
+#	Path_4
+		color(-68);
+		bgnpolygon();
+			vertex(18.21, 64.56);
+			vertex(21.89, 64.95);
+			vertex(22.99, 67.33);
+			vertex(19.53, 66.41);
+		endpolygon();
+
+#	Path_5
+		color(-68);
+		bgnpolygon();
+			vertex(21.89, 64.95);
+			vertex(26.18, 66.27);
+			vertex(26.73, 68.90);
+			vertex(22.99, 67.33);
+		endpolygon();
+
+#	Path_6
+		color(-68);
+		bgnpolygon();
+			vertex(26.18, 66.27);
+			vertex(30.74, 68.40);
+			vertex(30.49, 70.93);
+			vertex(26.73, 68.90);
+		endpolygon();
+
+#	Path_7
+		color(-68);
+		bgnpolygon();
+			vertex(30.74, 68.40);
+			vertex(35.19, 71.18);
+			vertex(34.02, 73.25);
+			vertex(30.49, 70.93);
+		endpolygon();
+
+#	Path_8
+		color(-68);
+		bgnpolygon();
+			vertex(35.19, 71.18);
+			vertex(39.16, 74.37);
+			vertex(37.11, 75.69);
+			vertex(34.02, 73.25);
+		endpolygon();
+
+#	Path_9
+		color(-68);
+		bgnpolygon();
+			vertex(39.16, 74.37);
+			vertex(42.34, 77.72);
+			vertex(39.59, 78.11);
+			vertex(37.11, 75.69);
+		endpolygon();
+
+#	Path_10
+		color(-68);
+		bgnpolygon();
+			vertex(42.34, 77.72);
+			vertex(44.47, 80.95);
+			vertex(41.31, 80.36);
+			vertex(39.59, 78.11);
+		endpolygon();
+
+#	Path_11
+		color(-68);
+		bgnpolygon();
+			vertex(44.47, 80.95);
+			vertex(45.38, 83.81);
+			vertex(42.15, 82.35);
+			vertex(41.31, 80.36);
+		endpolygon();
+
+#	Path_12
+		color(-68);
+		bgnpolygon();
+			vertex(45.38, 83.81);
+			vertex(44.98, 86.05);
+			vertex(42.03, 83.97);
+			vertex(42.15, 82.35);
+		endpolygon();
+
+#	Path_13
+		color(-68);
+		bgnpolygon();
+			vertex(44.98, 86.05);
+			vertex(43.31, 87.50);
+			vertex(40.94, 85.13);
+			vertex(42.03, 83.97);
+		endpolygon();
+
+#	Path_14
+		color(-68);
+		bgnpolygon();
+			vertex(43.31, 87.50);
+			vertex(40.51, 88.04);
+			vertex(38.88, 85.74);
+			vertex(40.94, 85.13);
+		endpolygon();
+
+#	Path_15
+		color(-68);
+		bgnpolygon();
+			vertex(40.51, 88.04);
+			vertex(36.81, 87.63);
+			vertex(35.94, 85.71);
+			vertex(38.88, 85.74);
+		endpolygon();
+
+#	Path_16
+		color(-68);
+		bgnpolygon();
+			vertex(36.81, 87.63);
+			vertex(32.51, 86.29);
+			vertex(32.25, 85.00);
+			vertex(35.94, 85.71);
+		endpolygon();
+
+#	Path_17
+		color(-68);
+		bgnpolygon();
+			vertex(32.51, 86.29);
+			vertex(27.95, 84.14);
+			vertex(28.01, 83.54);
+			vertex(32.25, 85.00);
+		endpolygon();
+
+#	Path_18
+		color(-68);
+		bgnpolygon();
+			vertex(27.95, 84.14);
+			vertex(23.51, 81.35);
+			vertex(23.51, 81.35);
+			vertex(28.01, 83.54);
+		endpolygon();
+
+#	Path_19
+		color(-68);
+		bgnpolygon();
+			vertex(38.20, 80.80);
+			vertex(37.80, 82.21);
+			vertex(36.63, 83.07);
+			vertex(34.82, 83.32);
+			vertex(32.53, 82.91);
+			vertex(30.00, 81.90);
+			vertex(27.47, 80.38);
+			vertex(25.18, 78.50);
+			vertex(23.37, 76.44);
+			vertex(22.20, 74.41);
+			vertex(21.80, 72.60);
+			vertex(22.20, 71.19);
+			vertex(23.37, 70.33);
+			vertex(25.18, 70.08);
+			vertex(27.47, 70.49);
+			vertex(30.00, 71.50);
+			vertex(32.53, 73.02);
+			vertex(34.82, 74.90);
+			vertex(36.63, 76.96);
+			vertex(37.80, 78.99);
+		endpolygon();
+
+#	Path_20
+		color(iconcolor);
+		bgnpolygon();
+			vertex(34.40, 78.90);
+			vertex(33.98, 79.69);
+			vertex(32.82, 79.91);
+			vertex(31.13, 79.51);
+			vertex(29.27, 78.58);
+			vertex(27.58, 77.29);
+			vertex(26.42, 75.91);
+			vertex(26.00, 74.70);
+			vertex(26.42, 73.91);
+			vertex(27.58, 73.69);
+			vertex(29.27, 74.09);
+			vertex(31.13, 75.02);
+			vertex(32.82, 76.31);
+			vertex(33.98, 77.69);
+		endpolygon();
+
+#	Path_21
+		color(-68);
+		bgnpolygon();
+			vertex(21.80, 85.20);
+			vertex(25.80, 87.20);
+			vertex(25.80, 76.00);
+			vertex(21.80, 72.60);
+		endpolygon();

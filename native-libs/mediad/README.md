@@ -5,6 +5,7 @@ file system of Blu-ray discs and DVDs.
 
 - fmt_udf.c: the plug-in. It reports a disc as bluray, dvdvideo or udf.
 - udf.ftr: the desktop types cdrom.bluray, cdrom.dvdvideo and cdrom.udf. Films open in vlcmotif, others in fm.
+- addon.dvd.fti, addon.bluray.fti: labels for SGI's icon of a drive with a disc in it.
 - mount.sh, umount.sh: /etc/mount and /etc/umount as mediad calls them, on top of Linux's.
 - 59-irix-cdrom.rules: the drives as /dev/rdsk/dks<c>d<t>vol.
 - install.sh: puts all of it in place, and /usr/sbin/eject, which is mediad under another name.

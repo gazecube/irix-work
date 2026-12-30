@@ -160,13 +160,13 @@ TYPE VLCPlaylistFile
 
 # ---- discs -----------------------------------------------------------------------------------------------------
 TYPE DiscImageFile
-    MATCH	glob("*.iso") && string(32769,5) == "CD001";
+    MATCH	glob("*.iso") && (string(32769,5) == "CD001" || string(32769,5) == "BEA01");
     LEGEND	Disc image (DVD / Blu-ray / CD)
     CMD OPEN	{open}
     CMD ALTOPEN	{altopen}
     ICON	{{
 	include("/usr/lib/filetype/iconlib/generic.doc.fti");
-	include("{icondir}/vlc-disc-image.fti");
+	include("{icondir}/iso-file.fti");
     }}
 
 TYPE DVDVideoDisc
@@ -178,7 +178,12 @@ TYPE DVDVideoDisc
     CMD ALTOPEN	fm $LEADER
     MENUCMD	"Browse Disc Contents"	fm $LEADER
     ICON	{{
-	include("{icondir}/vlc-disc.fti");
+	if (opened) {{
+	    include("/usr/lib/filetype/iconlib/generic.folder.open.fti");
+	}} else {{
+	    include("/usr/lib/filetype/iconlib/generic.folder.closed.fti");
+	}}
+	include("{icondir}/pirate-flag.fti");
     }}
 
 TYPE BluRayDisc
@@ -190,7 +195,12 @@ TYPE BluRayDisc
     CMD ALTOPEN	fm $LEADER
     MENUCMD	"Browse Disc Contents"	fm $LEADER
     ICON	{{
-	include("{icondir}/vlc-disc.fti");
+	if (opened) {{
+	    include("/usr/lib/filetype/iconlib/generic.folder.open.fti");
+	}} else {{
+	    include("/usr/lib/filetype/iconlib/generic.folder.closed.fti");
+	}}
+	include("{icondir}/pirate-flag.fti");
     }}
 '''
 

@@ -8,7 +8,8 @@ TYPE cdrom.bluray
 	MENUCMD	"Browse Disc Contents"	/usr/sbin/fm $LEADERMOUNTPOINT
 	MENUCMD	":570:Eject CDROM"	/usr/lib/Eject $LEADERDEVICEFILE
 	ICON	{
-		include("iconlib/cdrom.film.fti");
+		include("iconlib/cdrom.loaded.fti");
+		include("iconlib/addon.bluray.fti");
 	}
 
 TYPE cdrom.dvdvideo
@@ -19,7 +20,8 @@ TYPE cdrom.dvdvideo
 	MENUCMD	"Browse Disc Contents"	/usr/sbin/fm $LEADERMOUNTPOINT
 	MENUCMD	":570:Eject CDROM"	/usr/lib/Eject $LEADERDEVICEFILE
 	ICON	{
-		include("iconlib/cdrom.film.fti");
+		include("iconlib/cdrom.loaded.fti");
+		include("iconlib/addon.dvd.fti");
 	}
 
 TYPE cdrom.udf

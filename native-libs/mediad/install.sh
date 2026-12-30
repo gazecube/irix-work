@@ -15,9 +15,10 @@ install -D -m 644 "$here/59-irix-cdrom.rules" "$root/etc/udev/rules.d/59-irix-cd
 mkdir -p "$root/usr/sbin"
 [ -e "$root/usr/sbin/eject" ] || ln -s ../etc/mediad "$root/usr/sbin/eject"
 
-# the types and their icon; the desktop only takes types of drives from devices.otr
+# the types and their labels; the desktop only takes types of drives from devices.otr
 install -D -m 644 "$here/udf.ftr" "$ft/devices/udf.ftr"
-install -D -m 644 "$here/../../desktop-integration/icons/vlc-disc.fti" "$ft/devices/iconlib/cdrom.film.fti"
+install -D -m 644 "$here/addon.dvd.fti" "$ft/devices/iconlib/addon.dvd.fti"
+install -D -m 644 "$here/addon.bluray.fti" "$ft/devices/iconlib/addon.bluray.fti"
 sed '/^devices.otr:/{n;s/ devices.ftr -o/ devices.ftr udf.ftr -o/;}' "$ft/Makefile" > "$tmp/Makefile"
 install -m 644 "$tmp/Makefile" "$ft/Makefile"
 (cd "$ft/devices" && /usr/sbin/fftr devices.ftr udf.ftr -o "$tmp/devices.otr")

@@ -13,7 +13,8 @@ file says so itself.
 | irix-re/libSgm/include/Sgm/ThumbWheel.h, irix-re-verification/libSgm/include/Sgm/ThumbWheel.h | Silicon Graphics |
 | native-libs/irix-compat/include/: uadmin.h, capability.h, cap_net.h; native-libs/nativemem/: syssgi.h, _wchar.h | written after Silicon Graphics' headers of these names |
 | native-libs/irix-compat/include/sys/irix_stropts_uapi.h | part for the Linux kernel: GPL 2.0, as the file says |
-| desktop-integration/icons/vlc-disc.fti, vlc-disc-image.fti | the disc in these icons is from Silicon Graphics' CD-ROM icon; the cone is VLC's sign, a trademark of VideoLAN |
+| desktop-integration/icons/vlc-disc.fti, vlc-disc-image.fti, iso-file.fti | the disc in these icons is from Silicon Graphics' CD-ROM icon; the cone of the first two is VLC's sign, a trademark of VideoLAN |
+| native-libs/mediad/addon.dvd.fti, addon.bluray.fti | drawn here, but the logos they show are trademarks of the DVD Format/Logo Licensing Corporation and the Blu-ray Disc Association |
 | MFBX/patches/ | changes to X.org's server, under the license of the files they change |
 | native-libs/patches/, irix-re/4Dwm/ | changes to and parts of Motif and Xt, under the license of the originals |
 | userland/bsh/, userland/patches/, userland/libc/patches/, native-libs/nativemem/irixsrc/ (patches) | changes to the source of IRIX; the original code is Silicon Graphics' |
