@@ -15,6 +15,7 @@ done
 # regcmp and regex of libgen, with a single-byte view of libc's private headers (libgen_compat)
 mkdir -p "$O/src/libgen"
 cp "$S/eoe/lib/libgen/src/regcmp.c" "$S/eoe/lib/libgen/src/regex.c" "$S/eoe/lib/libgen/src/_range.h" "$S/eoe/lib/libgen/src/libgen.h" "$C/libgen_compat/synonyms.h" "$C/libgen_compat/_wchar.h" "$O/src/libgen/"
-for f in regcmp regex; do
+cp "$S/eoe/lib/libgen/src/reg_compile.c" "$S/eoe/lib/libgen/src/reg_step.c" "$S/eoe/lib/libgen/src/_regexp.h" "$O/src/libgen/"
+for f in regcmp regex reg_compile reg_step; do
 	gcc -m$1 -std=gnu89 -fpermissive -funsigned-char -fcommon -fno-strict-aliasing -fwrapv -fno-builtin -fPIC -O1 -w -I"$O/src/libgen" -c "$O/src/libgen/$f.c" -o "$O/$f.o"
 done

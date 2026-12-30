@@ -270,7 +270,7 @@ def layer():
     BASE.mkdir(parents=True, exist_ok=True)
     src, lib = MEM / 'irixsrc', BASE / 'libc.so.1'
     env = dict(os.environ, IRIX_SOURCE=str(SOURCE))
-    parts = [BASE / 'irixsrc' / f for f in ('getinvent.o', 'scaninvent.o', 'regcmp.o', 'regex.o', 'rpc.o')]
+    parts = [BASE / 'irixsrc' / f for f in ('getinvent.o', 'scaninvent.o', 'regcmp.o', 'regex.o', 'reg_compile.o', 'reg_step.o', 'rpc.o')]
     if any(newer(p, src) for p in parts):
         print('libc layer: parts from the IRIX source', flush=True)
         must([src / 'build.sh', '32', BASE / 'irixsrc'], env=env)

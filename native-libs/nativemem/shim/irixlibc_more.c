@@ -7,12 +7,16 @@
 #include <malloc.h>
 #include <pthread.h>
 #include <semaphore.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <wchar.h>
 #include <X11/Xlib.h>
@@ -523,3 +527,83 @@ int catclose(void *d)
     munmap((void *)c->index, c->ilen); munmap((void *)c->text, c->tlen); free(c);
     return 0;
 }
+
+/* ---- for SGI's packaging tools (inst, showprods, showfiles, gendist) ---- */
+uint32_t __makedev(int ver, uint32_t major_, uint32_t minor_) { (void)ver; return (uint32_t)makedev(major_, minor_); }      /* as __major and __minor take it apart */
+
+/* starts a program; like SGI's, it returns only when the exec has worked, or -1 with the reason */
+int pcreatel(const char *path, const char *arg0, ...)
+{
+    const char *argv[256];
+    int n = 0, p, e = 0, go[2];
+    va_list ap;
+    va_start(ap, arg0);
+    for (argv[0] = arg0; argv[n] && n < 254; ) argv[++n] = va_arg(ap, const char *);
+    va_end(ap);
+    argv[n] = NULL;
+    if (pipe2(go, O_CLOEXEC)) return fail(errno);
+    if (!(p = fork())) { execv(path, (char *const *)argv); e = errno; if (write(go[1], &e, sizeof e)) { } _exit(127); }
+    if (p < 0) e = errno;
+    close(go[1]);
+    if (p > 0 && read(go[0], &e, sizeof e) == sizeof e) waitpid(p, NULL, 0); else if (p > 0) e = 0;
+    close(go[0]);
+    return e ? fail(e) : p;
+}
+
+/* utssys: a system call of several uses; here UTS_FUSERS (3), who is using a file (fuser, and inst before it replaces a running program).
+ * Mainline kernels have no such call, /proc knows it.  Processes that may not be looked into are left out. */
+static int same_file(const char *name, const struct stat *want, int all)
+{
+    struct stat st;
+    return !stat(name, &st) && st.st_dev == want->st_dev && (all || st.st_ino == want->st_ino);
+}
+int utssys(const char *path, int flags, int what, uint32_t *to)
+{
+    struct stat want, st;
+    struct dirent *e, *f;
+    DIR *d, *fds;
+    int n = 0, all = flags & 2 /* F_CONTAINED */;
+    char p[300], line[600];
+    if (what != 3) return fail(EINVAL);
+    if (stat(path, &want)) return fail(errno);
+    if (!(d = opendir("/proc"))) return fail(errno);
+    while ((e = readdir(d)) && n < 87000) {
+        int pid = atoi(e->d_name), use = 0;
+        FILE *m;
+        if (pid <= 0) continue;
+        snprintf(p, sizeof p, "/proc/%d/cwd", pid); if (same_file(p, &want, all)) use |= 1;
+        snprintf(p, sizeof p, "/proc/%d/root", pid); if (same_file(p, &want, all)) use |= 2;
+        snprintf(p, sizeof p, "/proc/%d/exe", pid); if (same_file(p, &want, all)) use |= 4;
+        snprintf(p, sizeof p, "/proc/%d/fd", pid);
+        if ((fds = opendir(p))) {
+            while (!(use & 16) && (f = readdir(fds))) {
+                if (f->d_name[0] == '.') continue;
+                snprintf(p, sizeof p, "/proc/%d/fd/%.40s", pid, f->d_name);
+                if (same_file(p, &want, all)) use |= 16;
+            }
+            closedir(fds);
+        }
+        snprintf(p, sizeof p, "/proc/%d/maps", pid);
+        if (!(use & 4) && (m = fopen(p, "r"))) {
+            while (!(use & 8) && fgets(line, sizeof line, m)) {
+                unsigned a, b; unsigned long long ino;
+                if (sscanf(line, "%*s %*s %*s %x:%x %llu", &a, &b, &ino) == 3 && ino && makedev(a, b) == want.st_dev && (all || ino == want.st_ino)) use |= 8;
+            }
+            fclose(m);
+        }
+        if (!use) continue;
+        snprintf(p, sizeof p, "/proc/%d", pid);
+        ST4((uintptr_t)(to + 3 * n), pid, 0); ST4((uintptr_t)(to + 3 * n + 1), use, 0); ST4((uintptr_t)(to + 3 * n + 2), stat(p, &st) ? 0 : st.st_uid, 0);
+        n++;
+    }
+    closedir(d);
+    return n;
+}
+
+/* the resolver's state, which programs on IRIX reach into (512 bytes); the host's resolver keeps its own */
+char irix_res_state[512] __asm__("_res");
+
+/* libds, raw commands to SCSI devices: there is no /dev/scsi here, so no device opens.  libdisk and gendist (tapes) name these. */
+void *dsopen(const char *name, int flags) { (void)name; (void)flags; fail(ENXIO); return NULL; }
+#define NOSCSI(f) int f(void) { return fail(ENXIO); }
+NOSCSI(doscsireq) NOSCSI(filldsreq) NOSCSI(fillg0cmd) NOSCSI(inquiry12) NOSCSI(modesense1a) NOSCSI(testunitready00)

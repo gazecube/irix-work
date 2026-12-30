@@ -56,14 +56,37 @@ static int sproc_start(void *fn, uintptr_t arg, void *sp, size_t len)
     free(a);
     return tid;
 }
-int sproc(void *fn, unsigned share, uintptr_t arg) { (void)share; return sproc_start(fn, arg, 0, 1 << 20); }
-int sprocsp(void *fn, unsigned share, uintptr_t arg, void *sp, size_t len) { (void)share; return sproc_start(fn, arg, sp, len); }
-int nsproc(void *fn, unsigned share, uintptr_t arg, void *sp, size_t len, void *sched) { (void)share; (void)sched; return sproc_start(fn, arg, sp, len); }
+/* sproc with PR_BLOCK and memory shared is how IRIX starts a program (libc's pcreate, inst's iProcess): the caller stands still until the new
+ * process has called exec or ended (PR_UNBLKONEXEC).  exec in a thread would put the new program in the place of the whole old one, so this one is a
+ * process: a vfork with a stack of its own.  It runs on the caller's thread data, which stands still meanwhile. */
+#include <sched.h>
+static __thread int exec_child;                                       /* set while such a process runs: its exit is its own only */
+static int exec_main(void *v) { struct sproc_arg *a = v; a->fn(a->arg, a->stack); _exit(0); }
+static int sproc_exec(void *fn, unsigned share, uintptr_t arg)
+{
+    static uintptr_t next = 0x5e000000;
+    size_t len = 512 << 10;
+    struct sproc_arg a = { (void (*)(uintptr_t, size_t))fn, arg, len, 0 };
+    char *m = mmap((void *)(__sync_fetch_and_add(&next, 0x90000) & 0x5effffff), len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    int p, e;
+    if (m == MAP_FAILED) { SETERR(); return -1; }
+    exec_child = 1;
+    p = clone(exec_main, m + len - 64, CLONE_VM | CLONE_VFORK | SIGCHLD | (share & 2 ? CLONE_FILES : 0) | (share & 4 ? CLONE_FS : 0), &a);
+    e = errno;
+    exec_child = 0;
+    munmap(m, len);
+    if (p < 0) { errno = e; SETERR(); }
+    return p;
+}
+#define FOR_EXEC(share) (((share) & 0x01000040) == 0x01000040)        /* PR_BLOCK | PR_SADDR */
+int sproc(void *fn, unsigned share, uintptr_t arg) { if (FOR_EXEC(share)) return sproc_exec(fn, share, arg); return sproc_start(fn, arg, 0, 1 << 20); }
+int sprocsp(void *fn, unsigned share, uintptr_t arg, void *sp, size_t len) { if (FOR_EXEC(share)) return sproc_exec(fn, share, arg); return sproc_start(fn, arg, sp, len); }
+int nsproc(void *fn, unsigned share, uintptr_t arg, void *sp, size_t len, void *sched) { (void)sched; if (FOR_EXEC(share)) return sproc_exec(fn, share, arg); return sproc_start(fn, arg, sp, len); }
 int _sproc(void *fn, unsigned share, uintptr_t arg) __attribute__((alias("sproc")));
 int _sprocsp(void *fn, unsigned share, uintptr_t arg, void *sp, size_t len) __attribute__((alias("sprocsp")));
 int _nsproc(void *fn, unsigned share, uintptr_t arg, void *sp, size_t len, void *sched) __attribute__((alias("nsproc")));
-void irix_exit(int c) { if (sproc_end) longjmp(*sproc_end, 1); exit(c); }
-void irix__exit(int c) { if (sproc_end) longjmp(*sproc_end, 1); _exit(c); }
+void irix_exit(int c) { if (exec_child) _exit(c); if (sproc_end) longjmp(*sproc_end, 1); exit(c); }
+void irix__exit(int c) { if (exec_child) _exit(c); if (sproc_end) longjmp(*sproc_end, 1); _exit(c); }
 
 /* blockproc: every process has a count; one whose count falls below 0 stands still until unblockproc has brought it back.  The members of
  * the share group (threads here) are who programs use it for; another one than the caller is stopped by a signal, in whose handler it waits. */
