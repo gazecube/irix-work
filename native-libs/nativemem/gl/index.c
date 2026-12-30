@@ -5,6 +5,7 @@
  * OpenGL has no such visuals.  Here the 8-bit PseudoColor visuals of the X server (MFBX has them as real planes) are offered as
  * colour index visuals.  A context for one draws into an off-screen RGB buffer, with the
  * colour number as the red value; what is shown goes to the window as 8-bit pixels, and the X server applies the colour map.
+ * Windows of 12 bits (4096 colours, as on SGI's larger boards) have their upper four bits as the green value.
  * So colour map animation, logic operations and shading between colour numbers work as they did.
  *
  * Part of the libGL.so of gen_libgl.py: the functions here take the place of the plain jumps to the host's.
@@ -46,7 +47,22 @@ static struct ci *all, *cur;                /* cur: the current context, if it i
 static float current_index = 1;
 
 /* ---- visuals ---- */
-static int is_ci(const XVisualInfo *v) { return v && v->class == PseudoColor && v->depth == 8; }
+static int is_ci(const XVisualInfo *v) { return v && v->class == PseudoColor && (v->depth == 8 || v->depth == 12); }
+static int deep(void) { return cur && cur->vis.depth == 12; }
+#define RED(i) ((float)fmod(i, 256) / 255)
+#define GREEN(i) (deep() ? floorf((i) / 256) / 255 : 0)
+#define WHOLE(i) ((i) & (deep() ? 4095 : 255))
+/* the windows of 12 bits all lie in the ordinary planes: one with double buffering, one without, and so on */
+static int deep_twice(Display *d, const XVisualInfo *v)
+{
+    XVisualInfo want, *l;
+    int i, n = 0, r = 1;
+    want.screen = v->screen; want.depth = 12; want.class = PseudoColor;
+    l = XGetVisualInfo(d, VisualScreenMask | VisualDepthMask | VisualClassMask, &want, &n);
+    for (i = 0; i < n; i++) if (l[i].visualid == v->visualid) r = !(i & 1);
+    if (l) XFree(l);
+    return r;
+}
 
 /* What a visual is for.  The planes above and below are listed in a property of the server, with their layer.  The 8-bit visuals
  * that are not listed are the ones for ordinary windows (MFBX: "solid"): IRIS GL looks for one with double buffering and one
@@ -95,11 +111,11 @@ int glXGetConfig(Display *d, XVisualInfo *v, int attr, int *val)
 {
     int twice, layer;
     if (!is_ci(v)) return REAL(glXGetConfig)(d, v, attr, val);
-    layer = purpose(d, v, &twice);
+    if (v->depth == 12) { layer = 0; twice = deep_twice(d, v); } else layer = purpose(d, v, &twice);
     switch (attr) {
     case GLX_USE_GL: *val = layer >= 0; break;
     case GLX_DOUBLEBUFFER: *val = twice; break;
-    case GLX_BUFFER_SIZE: *val = 8; break;
+    case GLX_BUFFER_SIZE: *val = v->depth; break;
     case GLX_DEPTH_SIZE: *val = layer ? 0 : 24; break;
     case GLX_STENCIL_SIZE: *val = layer ? 0 : 8; break;
     case GLX_LEVEL: *val = layer; break;
@@ -127,7 +143,8 @@ XVisualInfo *glXChooseVisual(Display *d, int screen, int *want)
         default: v = *p++; for (k = 0; k < 4; k++) if (least[k] == v) need[k] = *p;
         }
     if (rgba) return REAL(glXChooseVisual)(d, screen, want);
-    ask.screen = screen; ask.depth = 8; ask.class = PseudoColor;
+    for (p = want, k = 8; p && *p; p++) if (*p == GLX_BUFFER_SIZE && p[1] > 8 && p[1] <= 12) k = 12; else if (*p >= GLX_BUFFER_SIZE && *p != GLX_RGBA && *p != GLX_DOUBLEBUFFER && *p != GLX_STEREO) p++;
+    ask.screen = screen; ask.depth = k; ask.class = PseudoColor;
     if (!(l = XGetVisualInfo(d, VisualScreenMask | VisualDepthMask | VisualClassMask, &ask, &n))) return NULL;
     for (i = 0; i < n; i++) {
         glXGetConfig(d, l + i, GLX_USE_GL, &v);
@@ -290,7 +307,7 @@ Bool glXMakeCurrent(Display *d, GLXDrawable w, GLXContext c)
     if (ok && started != p) {
         started = p;
         REAL(glDisable)(GL_DITHER);
-        REAL(glColor4f)(current_index / 255, 0, 0, 1);
+        REAL(glColor4f)(RED(current_index), GREEN(current_index), 0, 1);
         glXGetConfig(d, &p->vis, GLX_DOUBLEBUFFER, &twice);
         if (!twice && !p->begun) {              /* the buffer here has a hidden picture, a window of this kind has none */
             REAL(glDrawBuffer)(GL_FRONT);
@@ -324,7 +341,7 @@ static void show(void)
     struct shown *p = c->w;
     GLint read, pack, align, row, sr, sp;
     unsigned char *a, *b, *t;
-    unsigned y, line = (p->w + 3) & ~3u;
+    unsigned y, line = (p->w * (deep() ? 2 : 1) + 3) & ~3u;
     XImage *i;
     if (!p->buf || !p->w || !p->h || !(a = malloc(line * p->h + line))) return;
     t = a + line * p->h;
@@ -339,7 +356,7 @@ static void show(void)
     REAL(glPixelStorei)(GL_PACK_ROW_LENGTH, 0);
     REAL(glPixelStorei)(GL_PACK_SKIP_ROWS, 0);
     REAL(glPixelStorei)(GL_PACK_SKIP_PIXELS, 0);
-    REAL(glReadPixels)(0, 0, p->w, p->h, GL_RED, GL_UNSIGNED_BYTE, a);
+    REAL(glReadPixels)(0, 0, p->w, p->h, deep() ? GL_RG : GL_RED, GL_UNSIGNED_BYTE, a);          /* red and green: together a number of 16 bits */
     REAL(glPixelStorei)(GL_PACK_ALIGNMENT, align);
     REAL(glPixelStorei)(GL_PACK_ROW_LENGTH, row);
     REAL(glPixelStorei)(GL_PACK_SKIP_ROWS, sr);
@@ -351,7 +368,7 @@ static void show(void)
         memcpy(a + y * line, b, line);
         memcpy(b, t, line);
     }
-    if ((i = XCreateImage(c->d, c->vis.visual, 8, ZPixmap, 0, (char *)a, p->w, p->h, 32, line))) {
+    if ((i = XCreateImage(c->d, c->vis.visual, c->vis.depth, ZPixmap, 0, (char *)a, p->w, p->h, 32, line))) {
         XPutImage(c->d, p->win, p->gc, i, 0, 0, 0, 0, p->w, p->h);
         XFlush(c->d);
         i->data = NULL;
@@ -526,19 +543,19 @@ void glTexCoord4sv(const GLshort *v) { glTexCoord4f(v[0], v[1], v[2], v[3]); }
 static void indexed(float i)
 {
     current_index = i;
-    if (cur) { set(COLOUR, i / 255, 0, 0, 1); REAL(glColor4f)(i / 255, 0, 0, 1); }
+    if (cur) { set(COLOUR, RED(i), GREEN(i), 0, 1); REAL(glColor4f)(RED(i), GREEN(i), 0, 1); }
     else REAL(glIndexf)(i);
 }
 void glIndexf(GLfloat i) { indexed(i); }
 void glIndexd(GLdouble i) { indexed(i); }
-void glIndexi(GLint i) { indexed(i & 255); }
-void glIndexs(GLshort i) { indexed(i & 255); }
+void glIndexi(GLint i) { indexed(WHOLE(i)); }
+void glIndexs(GLshort i) { indexed(WHOLE(i)); }
 void glIndexfv(const GLfloat *i) { indexed(*i); }
 void glIndexdv(const GLdouble *i) { indexed(*i); }
-void glIndexiv(const GLint *i) { indexed(*i & 255); }
-void glIndexsv(const GLshort *i) { indexed(*i & 255); }
-void glClearIndex(GLfloat i) { if (cur) REAL(glClearColor)(i / 255, 0, 0, 1); else REAL(glClearIndex)(i); }
-void glIndexMask(GLuint m) { if (cur) REAL(glColorMask)((m & 255) != 0, 0, 0, 0); else REAL(glIndexMask)(m); }
+void glIndexiv(const GLint *i) { indexed(WHOLE(*i)); }
+void glIndexsv(const GLshort *i) { indexed(WHOLE(*i)); }
+void glClearIndex(GLfloat i) { if (cur) REAL(glClearColor)(RED(i), GREEN(i), 0, 1); else REAL(glClearIndex)(i); }
+void glIndexMask(GLuint m) { if (cur) REAL(glColorMask)((m & 255) != 0, deep() && m & 0xf00, 0, 0); else REAL(glIndexMask)(m); }
 
 /*
  * Moving between the points of a strip.  IRIS GL took pushmatrix, translate, rotate and the like between bgntmesh and endtmesh (the
@@ -684,7 +701,7 @@ static int asked(GLenum n, float *v)
     switch (n) {
     case GL_RGBA_MODE: case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS: case GL_ALPHA_BITS: *v = 0; return 1;
     case GL_INDEX_MODE: *v = 1; return 1;
-    case GL_INDEX_BITS: *v = 8; return 1;
+    case GL_INDEX_BITS: *v = cur->vis.depth; return 1;
     case GL_CURRENT_INDEX: *v = current_index; return 1;
     }
     return 0;
