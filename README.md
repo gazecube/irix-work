@@ -1,6 +1,6 @@
 # IRIX/x86
 
-**The IRIX desktop on x86 Linux.**
+**IRIX's userland on a Linux kernel that has been taught to behave like SGI's.** The kernel is Linux; SGI's own is not ported.
 
 SGI's own IRIX 6.5 desktop - 4Dwm, the Toolchest, fm, winterm, System Manager and the rest - as
 ordinary Linux programs. Not an emulator and not a lookalike: the original MIPS programs are
