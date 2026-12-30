@@ -7,9 +7,9 @@ afterwards: the result is an ordinary Linux library or program that calls the ho
 |---|---|---|
 | N32 (32-bit) | i386 | the whole desktop: 4Dwm, fm, the control panels, Motif, IRIS GL |
 | N64 (64-bit) | x86_64 | libXt and libXm run; less tested |
-| O32 (old 32-bit) | - | not supported |
+| O32 (old 32-bit) | i386 | single programs (IconSmith, Blender 1.80a) with `lift_o32.py`; not part of `make` |
 
-No file of IRIX is part of this repository. You need your own IRIX, installed or unpacked.
+No program of IRIX is part of this repository. You need your own IRIX, installed or unpacked.
 
 ## Try it
 
