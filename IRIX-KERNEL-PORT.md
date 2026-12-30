@@ -13,7 +13,7 @@ FAKE = emulated in userland today, GAP = missing or stubbed.
 | # | Feature                          | Status | Notes |
 |---|----------------------------------|--------|-------|
 | 0001 | dsk/dks<c>d<t>[l<l>]s<n> disk names | DONE (VM-tested) | sd.c, partitions/core.c, lib/vsprintf.c. Needs udev rule 59-irix-persistent.rules (stock rules only know sd*, nvme*, vd*) |
-| 0002 | irix_spty: /dev/ptc + /dev/tty[q-z]NN | integrating | irix-re/kernel/spty. Source port of SGI kern/io/spty.c; STREAMS message model, termio and flow control still to do |
+| 0002 | irix_spty: /dev/ptc + /dev/tty[q-z]NN | integrating | irix-re/kernel/spty (taken out 2026-12-30, in the history). Source port of SGI kern/io/spty.c; STREAMS message model, termio and flow control still to do |
 | 0003 | hwgfs: /hw graph as source of truth | planned | layout in kpatch/HW-LAYOUT.md; replaces udev naming; ioconfig-style daemon fills /dev |
 | 0004 | share groups (sproc, prctl share masks) | FAKE | see below |
 | 0005 | usema / blockproc / unblockproc | FAKE | see below |

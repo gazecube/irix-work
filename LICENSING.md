@@ -12,7 +12,7 @@ file says so itself.
 | desktop-integration/native/gr_osview/include/ | system headers of Silicon Graphics, AT&T and the University of California |
 | irix-re/libSgm/include/Sgm/ThumbWheel.h, irix-re-verification/libSgm/include/Sgm/ThumbWheel.h | Silicon Graphics |
 | native-libs/irix-compat/include/: uadmin.h, capability.h, cap_net.h; native-libs/nativemem/: syssgi.h, _wchar.h | written after Silicon Graphics' headers of these names |
-| irix-re/kernel/, native-libs/irix-compat/include/sys/irix_stropts_uapi.h | parts for the Linux kernel: GPL 2.0, as the files say |
+| native-libs/irix-compat/include/sys/irix_stropts_uapi.h | part for the Linux kernel: GPL 2.0, as the file says |
 | MFBX/patches/ | changes to X.org's server, under the license of the files they change |
 | native-libs/patches/, irix-re/4Dwm/ | changes to and parts of Motif and Xt, under the license of the originals |
 | userland/bsh/, userland/patches/, userland/libc/patches/, native-libs/nativemem/irixsrc/ (patches) | changes to the source of IRIX; the original code is Silicon Graphics' |

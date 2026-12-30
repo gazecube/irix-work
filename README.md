@@ -112,7 +112,7 @@ Around it, made for this project:
 The first is being worked on, the others are plans.
 
 Programs that expect the behaviour of IRIX's kernel get it from the C library layer, so an ordinary Linux kernel will do. The
-author's kernel does more of it itself; of that, only the module in `irix-re/kernel` is in this repository so far.
+author's kernel does more of it itself; those changes are not in this repository yet.
 
 ## Old and new
 
