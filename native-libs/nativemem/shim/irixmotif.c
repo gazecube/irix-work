@@ -36,28 +36,14 @@ static int motif(void *caller)
 }
 #define HOST(f) ({ static __typeof__(&f) h_; if (!h_) h_ = (__typeof__(&f))dlsym(RTLD_NEXT, #f); h_; })
 
-/* struct stat of N32: 152 bytes */
+#include "irix_stat32.inc"
 int stat(const char *p, struct stat *b)
 {
     struct stat s;
     unsigned char *o = (unsigned char *)b;
     if (!motif(__builtin_return_address(0))) return HOST(stat)(p, b);
     if (fstatat(AT_FDCWD, p, &s, 0)) return -1;
-    memset(o, 0, 152);
-    *(uint32_t *)(o + 0) = (uint32_t)s.st_dev;
-    *(uint64_t *)(o + 16) = s.st_ino;
-    *(uint32_t *)(o + 24) = s.st_mode;
-    *(uint32_t *)(o + 28) = s.st_nlink;
-    *(uint32_t *)(o + 32) = s.st_uid;
-    *(uint32_t *)(o + 36) = s.st_gid;
-    *(uint32_t *)(o + 40) = (uint32_t)s.st_rdev;
-    *(uint64_t *)(o + 56) = (uint64_t)s.st_size;
-    *(uint32_t *)(o + 68) = (uint32_t)s.st_atim.tv_sec; *(uint32_t *)(o + 72) = (uint32_t)s.st_atim.tv_nsec;
-    *(uint32_t *)(o + 76) = (uint32_t)s.st_mtim.tv_sec; *(uint32_t *)(o + 80) = (uint32_t)s.st_mtim.tv_nsec;
-    *(uint32_t *)(o + 84) = (uint32_t)s.st_ctim.tv_sec; *(uint32_t *)(o + 88) = (uint32_t)s.st_ctim.tv_nsec;
-    *(uint32_t *)(o + 92) = (uint32_t)s.st_blksize;
-    *(uint64_t *)(o + 96) = (uint64_t)s.st_blocks;
-    memcpy(o + 104, "xfs", 4);
+    stat_n32(o, &s);
     return 0;
 }
 

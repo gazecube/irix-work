@@ -2,16 +2,29 @@
 #ifndef _IRIX_PFMT_H
 #define _IRIX_PFMT_H
 #include <stdio.h>
-#define MM_HALT		0x00000001L
-#define MM_ERROR	0x00000002L
-#define MM_WARNING	0x00000004L
-#define MM_INFO		0x00000008L
-#define MM_NOSTD	0x00000010L
-#define MM_ACTION	0x00000020L
-#define MM_NOGET	0x00000040L
-#define MM_NOCONSOLE	0x00000080L
+/* the numbers of IRIX's own <pfmt.h> */
+#define MM_ERROR	0
+#define MM_HALT		1
+#define MM_WARNING	2
+#define MM_INFO		3
+#define MM_NOSTD	0x100
+#define MM_NOGET	0x200
+#define MM_ACTION	0x400
+#define MM_NOCONSOLE	0
+#define MM_CONSOLE	0x800
+/* lfmt only: where a message comes from */
+#define MM_HARD		0x1000
+#define MM_SOFT		0x2000
+#define MM_FIRM		0x4000
+#define MM_APPL		0x8000
+#define MM_UTIL		0x10000
+#define MM_OPSYS	0x20000
+#define MAXLABEL	25
 int pfmt(FILE *, long, const char *, ...);
 int lfmt(FILE *, long, const char *, ...);
-int setcat(const char *);
-char *setlabel(const char *);
+char *setcat(const char *);
+int setlabel(const char *);
+int addsev(int, const char *);
+char *gettxt(const char *, const char *);
+char *strccpy(char *, const char *);
 #endif

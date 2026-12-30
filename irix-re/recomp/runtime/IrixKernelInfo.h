@@ -21,6 +21,7 @@ size_t irix_kinfo_inventory(IrixKinfoInvent *out, size_t max);
 
 /* Number of online processors (sysmp MP_NPROCS and friends). */
 int irix_kinfo_nprocs(void);
+int irix_kinfo_meminfo(const char *const *names, long long *kb, int n);     /* fields of /proc/meminfo, kB; -1: not readable */
 
 /* System-activity data (sysmp MP_SASZ / MP_SAGET / MP_SAGET1).  `sub` is a
  * MPSA_* code.  Sizes and word layouts follow IRIX 6.5 struct sysinfo,

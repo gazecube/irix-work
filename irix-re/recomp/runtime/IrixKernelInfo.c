@@ -62,18 +62,32 @@ static int host_cpu_mhz(void)
     return mhz > 0.0 ? (int)(mhz + 0.5) : 100;
 }
 
-static long host_mem_mb(void)
+/* Fields of /proc/meminfo, in kB, all from one reading; what is not there stays as it is. */
+int irix_kinfo_meminfo(const char *const *names, long long *kb, int n)
 {
     FILE *f = fopen("/proc/meminfo", "r");
     char line[256];
-    long kb = 0;
-    if (f) {
-        while (fgets(line, sizeof(line), f)) {
-            if (sscanf(line, "MemTotal: %ld kB", &kb) == 1)
-                break;
+    int i;
+    if (!f) return -1;
+    while (fgets(line, sizeof(line), f))
+        for (i = 0; i < n; i++) {
+            size_t z = strlen(names[i]);
+            if (!strncmp(line, names[i], z) && line[z] == ':') kb[i] = atoll(line + z + 1);
         }
-        fclose(f);
-    }
+    fclose(f);
+    return 0;
+}
+
+static unsigned long long meminfo_kb(const char *name)
+{
+    long long v = 0;
+    irix_kinfo_meminfo(&name, &v, 1);
+    return (unsigned long long)v;
+}
+
+static long host_mem_mb(void)
+{
+    long kb = (long)meminfo_kb("MemTotal");
     return kb > 0 ? (kb + 512) / 1024 : 64;
 }
 
@@ -280,23 +294,6 @@ static unsigned long long vmstat_value(const char *name)
     }
     fclose(f);
     return out;
-}
-
-static unsigned long long meminfo_kb(const char *name)
-{
-    FILE *f = fopen("/proc/meminfo", "r");
-    char line[256];
-    size_t n = strlen(name);
-    unsigned long long v = 0;
-    if (!f) return 0;
-    while (fgets(line, sizeof(line), f)) {
-        if (!strncmp(line, name, n) && line[n] == ':') {
-            sscanf(line + n + 1, "%llu", &v);
-            break;
-        }
-    }
-    fclose(f);
-    return v;
 }
 
 static unsigned long long diskstats_sum(int sectors_col /* 0 read, 1 write */)

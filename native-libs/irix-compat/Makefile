@@ -22,7 +22,10 @@ SRCS_mount     = src/mount.c
 SRCS_syslogd   = $(OUT)/syslogd.c
 SRCS_logbridge = src/logbridge.c
 CFLAGS_syslogd = -I$(SRC)/eoe/cmd/bsd
-PROGS = chkconfig setmnt devnm uadmin suattr nvram getty init fsstat ioconfig mount syslogd logbridge
+SRCS_pfmt      = $(SRC)/eoe/cmd/pfmt/pfmt.c
+SRCS_lfmt      = $(SRC)/eoe/cmd/pfmt/pfmt.c
+CFLAGS_lfmt    = -DLFMT
+PROGS = chkconfig setmnt devnm uadmin suattr nvram getty init fsstat ioconfig mount syslogd logbridge pfmt lfmt
 
 # init.c needs two source transforms, applied to a copy in $(OUT):
 #  - SVR4 FILE internals (fp->_flag) -> irix_fflag(fp)

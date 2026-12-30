@@ -3,6 +3,7 @@
  * which is a function of its own there. */
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <errno.h>
@@ -30,23 +31,14 @@ void *sh_sbrk(long incr)
     return old;
 }
 char *gettxt(const char *id, const char *text) { (void)id; return (char *)text; }
-static char label[64];
-int setlabel(const char *l) { snprintf(label, sizeof label, "%s", l ? l : ""); return 0; }
+#include "compat/pfmt_print.inc"
+int setlabel(const char *l) { pfmt_setlabel(l); return 0; }
 const char *setcat(const char *c) { return c; }
 int pfmt(FILE *f, long flags, const char *fmt, ...)
 {
-    static const char *sev[] = { "ERROR", "HALT", "WARNING", "INFO" };
     va_list ap;
-    int n = 0, s = flags & 0xff;
-    if (!(flags & MM_NOSTD)) {
-        if (label[0]) n += fprintf(f, "%s: ", label);
-        if (flags & MM_ACTION) n += fprintf(f, "TO FIX: ");
-        else if (s < 4) n += fprintf(f, "%s: ", sev[s]);
-    }
-    if (fmt) {
-        if (*fmt == ':') { const char *t = fmt + 1 + strspn(fmt + 1, "0123456789"); if (*t == ':') fmt = t + 1; }
-        va_start(ap, fmt); n += vfprintf(f, fmt, ap); va_end(ap);
-    }
+    int n;
+    va_start(ap, fmt); n = pfmt_print(f, flags, fmt, ap); va_end(ap);
     fflush(f);
     return n;
 }

@@ -6,7 +6,7 @@ S=${IRIX_SOURCE:-$H/../irix-re/evidence/irix-657m-src}/eoe
 [ -n "$1" ] || { echo "usage: build.sh WORKDIR"; exit 2; }
 mkdir -p "$1" && cd "$1" || exit 1
 [ -e src ] && { echo "$1/src is in the way"; exit 1; }
-cp -r $S/cmd/sh src && cp $S/lib/libgen/src/gmatch.c src/ && cp -r $H/bsh/compat compat && cp $S/include/pfmt.h $H/compat/include/sgidefs.h compat/ && cp $H/bsh/compat.c . || exit 1
+cp -r $S/cmd/sh src && cp $S/lib/libgen/src/gmatch.c src/ && cp -r $H/bsh/compat compat && cp $S/include/pfmt.h $H/compat/include/sgidefs.h $H/../native-libs/irix-compat/src/pfmt_print.inc compat/ && cp $H/bsh/compat.c . || exit 1
 sed -i '/pragma weak/d' src/gmatch.c
 chmod -R u+w src && patch -s -d src -p1 < $H/bsh/linux.patch || exit 1
 mkdir -p obj; bad=0

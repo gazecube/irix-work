@@ -847,25 +847,12 @@ int irix_gettimeofday(struct itimeval *t, void *tz)
 #if ILP32
 /* struct stat (N32): dev 0, ino 16 (64 bits), mode 24, nlink 28, uid 32, gid 36, rdev 40, size 56 (64 bits),
  * atim 68, mtim 76, ctim 84, blksize 92, blocks 96 (64 bits), fstype 104; 152 bytes */
+#include "irix_stat32.inc"
 static int fill_stat(unsigned char *o, const struct stat *st)
 {
     static const uint16_t f[] = {0,4, 16,8, 24,4, 28,4, 32,4, 36,4, 40,4, 56,8, 68,4, 72,4, 76,4, 80,4, 84,4, 88,4, 92,4, 96,8, 0xffff};
-    memset(o, 0, 152);
+    stat_n32(o, st);
     sh_clear(o, 152);
-    *(uint32_t *)(o + 0) = (uint32_t)st->st_dev;
-    *(uint64_t *)(o + 16) = st->st_ino;
-    *(uint32_t *)(o + 24) = st->st_mode;
-    *(uint32_t *)(o + 28) = st->st_nlink;
-    *(uint32_t *)(o + 32) = st->st_uid;
-    *(uint32_t *)(o + 36) = st->st_gid;
-    *(uint32_t *)(o + 40) = (uint32_t)st->st_rdev;
-    *(uint64_t *)(o + 56) = (uint64_t)st->st_size;
-    *(uint32_t *)(o + 68) = (uint32_t)st->st_atim.tv_sec; *(uint32_t *)(o + 72) = (uint32_t)st->st_atim.tv_nsec;
-    *(uint32_t *)(o + 76) = (uint32_t)st->st_mtim.tv_sec; *(uint32_t *)(o + 80) = (uint32_t)st->st_mtim.tv_nsec;
-    *(uint32_t *)(o + 84) = (uint32_t)st->st_ctim.tv_sec; *(uint32_t *)(o + 88) = (uint32_t)st->st_ctim.tv_nsec;
-    *(uint32_t *)(o + 92) = (uint32_t)st->st_blksize;
-    *(uint64_t *)(o + 96) = (uint64_t)st->st_blocks;
-    memcpy(o + 104, "xfs", 4);
     lm_mark((uintptr_t)o, f, 0, 1);               /* 64-bit fields are read in halves too */
     return 0;
 }
@@ -1342,14 +1329,15 @@ static long host_inventory(long what, struct irix_invent *to, size_t bytes)
 /* SGI_SYSID while the kernel does not answer it: this machine's own number, from its network card's address, as SGI's desktop
  * machines had it (the last four bytes).  64 bytes, the number first. */
 #include <dirent.h>
-static int host_sysid(uintptr_t to)
+/* the number itself: m[2..5] of the MAC of the first real card; -1 when the machine has none */
+static int host_sysid_num(uint32_t *id)
 {
     DIR *d = opendir("/sys/class/net");
     struct dirent *e;
     char best[256] = "", p[600];
     unsigned m[6];
     FILE *f;
-    int k, ok = 0;
+    int ok = 0;
     while (d && (e = readdir(d))) {                                    /* a real card, not a tunnel; always the same one */
         snprintf(p, sizeof p, "/sys/class/net/%.255s/device", e->d_name);
         if (e->d_name[0] != '.' && !access(p, F_OK) && (!*best || strcmp(e->d_name, best) < 0)) snprintf(best, sizeof best, "%.255s", e->d_name);
@@ -1358,7 +1346,15 @@ static int host_sysid(uintptr_t to)
     snprintf(p, sizeof p, "/sys/class/net/%.255s/address", best);
     if (*best && (f = fopen(p, "r"))) { ok = fscanf(f, "%x:%x:%x:%x:%x:%x", m, m + 1, m + 2, m + 3, m + 4, m + 5) == 6; fclose(f); }
     if (!ok) return -1;
-    for (k = 0; k < 64; k += 4) ST4(to + (uintptr_t)k, k ? 0 : m[2] << 24 | m[3] << 16 | m[4] << 8 | m[5], 0);
+    *id = m[2] << 24 | m[3] << 16 | m[4] << 8 | m[5];
+    return 0;
+}
+static int host_sysid(uintptr_t to)
+{
+    uint32_t id;
+    int k;
+    if (host_sysid_num(&id)) return -1;
+    for (k = 0; k < 64; k += 4) ST4(to + (uintptr_t)k, k ? 0 : id, 0);
     return 0;
 }
 static long mmem_says(const char *what)
@@ -1412,18 +1408,15 @@ int32_t lift_syscall(int32_t nr, int32_t a, int32_t b, int32_t c, int32_t d, int
 static long host_saget(int what, uintptr_t to, long size)
 {
     enum { FREE, TOTAL, BUFFERS, SWAPFREE, DIRTY, WRITEBACK, TABLES, CACHED, SRECLAIM, SUNRECLAIM, SHMEM, MAPPED, ANON, N };
-    static const char *const names[N] = { "MemFree:", "MemTotal:", "Buffers:", "SwapFree:", "Dirty:", "Writeback:", "PageTables:", "Cached:",
-        "SReclaimable:", "SUnreclaim:", "Shmem:", "Mapped:", "AnonPages:" };
+    static const char *const names[N] = { "MemFree", "MemTotal", "Buffers", "SwapFree", "Dirty", "Writeback", "PageTables", "Cached",
+        "SReclaimable", "SUnreclaim", "Shmem", "Mapped", "AnonPages" };
     long long v[N] = { 0 }, page = getpagesize() / 1024, avail, dirty, kernel;
-    char l[128];
     long k, i;
-    FILE *f;
     if (size < 0 || !to) { errno = EINVAL; SETERR(); return -1; }
     for (k = 0; k + 4 <= size; k += 4) ST4(to + (uintptr_t)k, 0, 0);
     if (what != 8 && what != 2) return 0;
-    if (!(f = fopen("/proc/meminfo", "r"))) { SETERR(); return -1; }
-    while (fgets(l, sizeof l, f)) for (i = 0; i < N; i++) if (!strncmp(l, names[i], strlen(names[i]))) v[i] = atoll(l + strlen(names[i])) / page;
-    fclose(f);
+    if (irix_kinfo_meminfo(names, v, N)) { SETERR(); return -1; }
+    for (i = 0; i < N; i++) v[i] /= page;
     errno = 0;
     if (what == 2) { if (size >= 104) ST4(to + 100, (uint32_t)(v[SUNRECLAIM] * page * 1024), 0); return 0; }      /* MPSA_MINFO: heapmem, bytes */
     dirty = v[DIRTY] + v[WRITEBACK];
@@ -1484,10 +1477,7 @@ int swapctl(int cmd, uintptr_t to)
     }
     if (list && n > room) { errno = ENOMEM; SETERR(); return -1; }
     if (cmd == 2 || cmd == 4) return n;
-    if (cmd >= 106 && (f = fopen("/proc/meminfo", "r"))) {
-        while (fgets(l, sizeof l, f)) { sscanf(l, "MemTotal: %lld", &memory); sscanf(l, "Committed_AS: %lld", &promised); }
-        fclose(f);
-    }
+    if (cmd >= 106) { long long v[2] = { 0, 0 }; irix_kinfo_meminfo((const char *const[]){ "MemTotal", "Committed_AS" }, v, 2); memory = v[0]; promised = v[1]; }
     /* free, largest possible, virtual (Linux has none), promised to programs, swap space, memory and swap together */
     blocks = 2 * (cmd == 103 ? left : cmd == 104 || cmd == 107 ? total : cmd == 105 ? 0 : cmd == 106 ? promised : memory + total);
     ST8(to, (uint64_t)blocks, 0);
@@ -1577,30 +1567,7 @@ void irix_rewinddir(struct idir *d) { rewinddir(d->host); }
 long irix_telldir(struct idir *d) { return telldir(d->host); }
 void irix_seekdir(struct idir *d, long pos) { seekdir(d->host, pos); }
 
-/* ---- Message catalogues and labelled messages (pfmt): no catalogues, so the default text is used ---------------- */
-static char pfmt_label[64];
-char *setcat(const char *cat) { static char c[64]; if (cat) snprintf(c, sizeof c, "%s", cat); return c; }
-int setlabel(const char *label) { snprintf(pfmt_label, sizeof pfmt_label, "%s", label ? label : ""); return 0; }
-static const char *msgtext(const char *fmt)
-{
-    /* "catalog:number:text" -> text */
-    const char *a = strchr(fmt, ':'), *b = a ? strchr(a + 1, ':') : 0;
-    if (a && b && a > fmt && b > a + 1 && strspn(a + 1, "0123456789") == (size_t)(b - a - 1)) return b + 1;
-    return fmt;
-}
-int pfmt(struct ifile *f, long flags, const char *fmt, ...)
-{
-    static const char *sev[] = {"", "HALT", "ERROR", "WARNING", "INFO"};
-    FILE *h = host_of(f);
-    va_list ap;
-    int n = 0, s = (int)(flags & 0xf);
-    if (!(flags & 0x100) && pfmt_label[0]) n += fprintf(h, "%s: ", pfmt_label);       /* MM_NOSTD 0x100 */
-    if (s > 0 && s < 5) n += fprintf(h, "%s: ", sev[s]);
-    va_start(ap, fmt);
-    n += vfprintf(h, msgtext(fmt), ap);
-    va_end(ap);
-    return n;
-}
+char *setcat(const char *cat) { static char c[64]; if (cat) snprintf(c, sizeof c, "%s", cat); return c; }       /* pfmt: irixlibc_misc.inc */
 char *gettxt_irix_unused(void) { return 0; }
 
 /* ---- Time ---------------------------------------------------------------------------------------------------------- */

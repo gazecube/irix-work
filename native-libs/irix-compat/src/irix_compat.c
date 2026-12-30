@@ -407,50 +407,43 @@ char *cap_to_text(cap_t c, size_t *len)
 
 /* ---- pfmt / lfmt ------------------------------------------------------ */
 
-static char pf_label[64];
+#include "pfmt_print.inc"
 
-int setcat(const char *c) { (void)c; return 0; }
+char *setcat(const char *c) { return (char *)c; }
 
-char *setlabel(const char *l)
+char *gettxt(const char *id, const char *text) { (void)id; return (char *)text; }
+
+int addsev(int sev, const char *name) { return pfmt_addsev(sev, name); }
+
+/* libgen: copies a string and turns C escapes into what they stand for */
+char *strccpy(char *to, const char *s)
 {
-	snprintf(pf_label, sizeof(pf_label), "%s", l ? l : "");
-	return pf_label;
-}
+	static const char esc[] = "nrtbfva", chr[] = "\n\r\t\b\f\v\a";
+	const char *e;
+	char *p = to;
+	int i, v;
 
-static int vpfmt(FILE *f, long flags, const char *fmt, va_list ap)
-{
-	const char *sev = "";
-	const char *p = fmt;
-	int n = 0;
-
-	/* "[catalog]:id:default text": use the default text */
-	if (!(flags & MM_NOGET)) {
-		const char *q = p;
-
-		while (*q && *q != ':' && *q != '%' && *q != ' ')
-			q++;
-		if (*q == ':') {
-			const char *r = q + 1;
-
-			while (isdigit((unsigned char)*r))
-				r++;
-			if (*r == ':' && r > q + 1)
-				p = r + 1;
+	while (*s) {
+		if (*s != '\\' || !s[1]) {
+			*p++ = *s++;
+			continue;
+		}
+		s++;
+		if (*s >= '0' && *s <= '7') {
+			for (i = v = 0; i < 3 && *s >= '0' && *s <= '7'; i++)
+				v = v * 8 + *s++ - '0';
+			*p++ = v;
+		} else {
+			e = strchr(esc, *s);
+			*p++ = e ? chr[e - esc] : *s;
+			s++;
 		}
 	}
-	if (!(flags & MM_NOSTD)) {
-		if (flags & MM_ERROR) sev = "ERROR";
-		else if (flags & MM_WARNING) sev = "WARNING";
-		else if (flags & MM_INFO) sev = "INFO";
-		else if (flags & MM_ACTION) sev = "TO FIX";
-		else if (flags & MM_HALT) sev = "HALT";
-		if (pf_label[0])
-			n += fprintf(f, "%s: ", pf_label);
-		if (*sev)
-			n += fprintf(f, "%s: ", sev);
-	}
-	return n + vfprintf(f, p, ap);
+	*p = 0;
+	return to;
 }
+
+int setlabel(const char *l) { pfmt_setlabel(l); return 0; }
 
 int pfmt(FILE *f, long flags, const char *fmt, ...)
 {
@@ -458,7 +451,7 @@ int pfmt(FILE *f, long flags, const char *fmt, ...)
 	int n;
 
 	va_start(ap, fmt);
-	n = vpfmt(f, flags, fmt, ap);
+	n = pfmt_print(f, flags, fmt, ap);
 	va_end(ap);
 	return n;
 }
@@ -469,7 +462,7 @@ int lfmt(FILE *f, long flags, const char *fmt, ...)
 	int n;
 
 	va_start(ap, fmt);
-	n = vpfmt(f, flags, fmt, ap);
+	n = pfmt_print(f, flags, fmt, ap);
 	va_end(ap);
 	return n;
 }

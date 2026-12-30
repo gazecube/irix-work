@@ -22,11 +22,12 @@ int sysfs(int op, ...)                                                  /* kinds
 /* no STREAMS device can be open here */
 int getmsg(int fd, void *c, void *d, int *f) { (void)fd; (void)c; (void)d; (void)f; errno = ENOSTR; SETERR(); return -1; }
 int putmsg(int fd, const void *c, const void *d, int f) { (void)fd; (void)c; (void)d; (void)f; errno = ENOSTR; SETERR(); return -1; }
-int sysid(unsigned char *id)                                            /* the system identifier as text, 16 bytes; and as a number */
+int sysid(unsigned char *id)                                            /* the system identifier as sysinfo -s shows it: SGI_SYSID's number, as text in the 16 bytes (SGI's sysid.c copies the serial number's text) */
 {
-    int n = (int)irix_gethostid();
-    if (id) { memset(id, 0, 16); snprintf((char *)id, 16, "%u", (unsigned)n); lm_raw(id, 16); }
-    return n;
+    uint32_t n;
+    if (host_sysid_num(&n)) n = (uint32_t)irix_gethostid();            /* no card: the host id as before */
+    if (id) { memset(id, 0, 16); snprintf((char *)id, 16, "%u", n); lm_raw(id, 16); }
+    return (int)n;
 }
 int isnand(double d) { return isnan(d) != 0; }
 int isnanf(float d) { return isnan(d) != 0; }

@@ -135,41 +135,23 @@ uint64_t dbm_nextkey(struct dbm_file *f)
 }
 uint64_t dbm_firstkey(struct dbm_file *f) { f->walk = f->rec; return dbm_nextkey(f); }
 
-/* ---- lfmt, vpfmt: messages with a severity, their text as "catalogue:number:text" -------------------------------- */
-static const char *msg_text(const char *f)
-{
-    const char *c = strchr(f, ':'), *d;
-    if (!c) return f;
-    for (d = c + 1; *d >= '0' && *d <= '9'; d++);
-    return d > c + 1 && *d == ':' ? d + 1 : f;
-}
-static void msg_head(FILE *h, long flags)
-{
-    static const char *const sev[] = { "HALT", "ERROR", "WARNING", "INFO" };
-    if (!(flags & 0x100) && (flags & 0xff) < 4) fprintf(h, "%s: ", sev[flags & 0xff]);             /* MM_NOSTD */
-}
+/* ---- pfmt, vpfmt, lfmt: messages with label and severity --------------------------------------------------------- */
+#include "../../irix-compat/src/pfmt_print.inc"
+int setlabel(const char *label) { pfmt_setlabel(label); return 0; }
+int addsev(int number, const char *name) { return pfmt_addsev(number, name); }
 int vpfmt(struct ifile *f, long flags, const char *fmt, uintptr_t iap)
 {
     FILE *h = host_of(f);
-    const char *t = msg_text(fmt);
+    const char *t = flags & 0x200 ? fmt : pfmt_text(fmt);
     int r;
-    msg_head(h, flags);
-    { VA(t, 0); r = vfprintf(h, t, ap); }
+    { VA(t, 0); r = pfmt_print(h, flags, fmt, ap); }
     sync_flags(f, h);
     return r;
 }
-int lfmt(struct ifile *f, long flags, const char *fmt, ...)
-{
-    FILE *h = host_of(f);
-    va_list ap;
-    int r;
-    msg_head(h, flags);
-    va_start(ap, fmt);
-    r = vfprintf(h, msg_text(fmt), ap);
-    va_end(ap);
-    sync_flags(f, h);
-    return r;
-}
+#define PFMT { FILE *h = host_of(f); va_list ap; int r; va_start(ap, fmt); r = pfmt_print(h, flags, fmt, ap); va_end(ap); sync_flags(f, h); return r; }
+int pfmt(struct ifile *f, long flags, const char *fmt, ...) PFMT
+int lfmt(struct ifile *f, long flags, const char *fmt, ...) PFMT
+#undef PFMT
 
 int isnumber(int c) { return c >= '0' && c <= '9'; }
 int __us_rsthread_malloc;                                             /* threads that share malloc: it always locks here */
