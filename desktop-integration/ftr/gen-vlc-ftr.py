@@ -183,7 +183,7 @@ TYPE DVDVideoDisc
 	}} else {{
 	    include("/usr/lib/filetype/iconlib/generic.folder.closed.fti");
 	}}
-	include("{icondir}/pirate-flag.fti");
+	include("{icondir}/i-know-what-your-doing.fti");
     }}
 
 TYPE BluRayDisc
@@ -200,7 +200,7 @@ TYPE BluRayDisc
 	}} else {{
 	    include("/usr/lib/filetype/iconlib/generic.folder.closed.fti");
 	}}
-	include("{icondir}/pirate-flag.fti");
+	include("{icondir}/i-know-what-your-doing.fti");
     }}
 '''
 
